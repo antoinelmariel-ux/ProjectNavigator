@@ -18,6 +18,7 @@ import {
   Sparkles,
   Clock,
   XCircle,
+  Pause,
   Undo,
   Redo,
   MessageSquare
@@ -64,6 +65,15 @@ import { computeProjectValidationStatus } from '../utils/projectValidationStatus
 import { resolveEffectiveTeamComplianceEntry } from '../utils/complianceAutoValidation.js';
 import { selectTeamProjects } from '../utils/reportingHierarchy.js';
 import { getProjectTrashEntry, getRespondedPerimeters, isProjectInOwnerTrash } from '../utils/projectTrash.js';
+import {
+  PROJECT_HOLD_CANCELLED,
+  PROJECT_HOLD_STANDBY,
+  PROJECT_LIFECYCLE_ACTIVE,
+  getActivityCheck,
+  getProjectHold,
+  getProjectLifecycleState,
+  isActivityConfirmationAwaited
+} from '../utils/projectHold.js';
 import { TeamProjectsPanel } from './TeamProjectsPanel.jsx';
 import { SegmentedTabs } from './SegmentedTabs.jsx';
 import {
@@ -820,6 +830,7 @@ export const HomeScreen = ({
           triggeredPerimeters,
           openPerimeters,
           allValidated,
+          lifecycle: getProjectLifecycleState(project),
           queueBucket: queueClassification.bucket,
           hasNews: queueClassification.hasNews,
           newsAt: queueClassification.newsAt,
@@ -856,45 +867,52 @@ export const HomeScreen = ({
     }
   }, [complianceTriggeredProjects]);
 
+  // Un projet que son porteur a mis en standby ou annulé, ou resté sans réponse à la relance
+  // d'inactivité, sort de la file : il rejoint « Abandonnés / en standby » (projectHold.js).
+  const activeComplianceProjects = useMemo(
+    () => complianceTriggeredProjects.filter((entry) => entry.lifecycle === PROJECT_LIFECYCLE_ACTIVE),
+    [complianceTriggeredProjects]
+  );
+
   const getComplianceQueueTimestamp = useCallback((entry) => getProjectTimestamp(entry?.project), []);
 
   const toClaimComplianceProjects = useMemo(
     () => sortExpertQueue(
-      complianceTriggeredProjects.filter((entry) => entry.queueBucket === EXPERT_QUEUE_TO_CLAIM),
+      activeComplianceProjects.filter((entry) => entry.queueBucket === EXPERT_QUEUE_TO_CLAIM),
       getComplianceQueueTimestamp
     ),
-    [complianceTriggeredProjects, getComplianceQueueTimestamp]
+    [activeComplianceProjects, getComplianceQueueTimestamp]
   );
 
   const inProgressComplianceProjects = useMemo(
     () => sortExpertQueue(
-      complianceTriggeredProjects.filter((entry) => entry.queueBucket === EXPERT_QUEUE_IN_PROGRESS),
+      activeComplianceProjects.filter((entry) => entry.queueBucket === EXPERT_QUEUE_IN_PROGRESS),
       getComplianceQueueTimestamp
     ),
-    [complianceTriggeredProjects, getComplianceQueueTimestamp]
+    [activeComplianceProjects, getComplianceQueueTimestamp]
   );
 
   // Volontairement pas une disparition : une prise en charge oubliée par quelqu'un d'absent
   // deviendrait un projet que plus personne ne voit. L'onglet est secondaire, le projet reste là.
   const teammateHandledComplianceProjects = useMemo(
-    () => complianceTriggeredProjects.filter((entry) => entry.queueBucket === EXPERT_QUEUE_TEAMMATE),
-    [complianceTriggeredProjects]
+    () => activeComplianceProjects.filter((entry) => entry.queueBucket === EXPERT_QUEUE_TEAMMATE),
+    [activeComplianceProjects]
   );
 
   const treatedComplianceProjects = useMemo(
-    () => complianceTriggeredProjects.filter((entry) => entry.queueBucket === EXPERT_QUEUE_TREATED),
-    [complianceTriggeredProjects]
+    () => activeComplianceProjects.filter((entry) => entry.queueBucket === EXPERT_QUEUE_TREATED),
+    [activeComplianceProjects]
   );
 
   const outOfScopeCommitteeProjects = useMemo(
-    () => complianceTriggeredProjects.filter((entry) => entry.isOutOfScopeCandidate),
-    [complianceTriggeredProjects]
+    () => activeComplianceProjects.filter((entry) => entry.isOutOfScopeCandidate),
+    [activeComplianceProjects]
   );
 
   // « Abandonnés » : projets mis à la corbeille (ou retirés de la corbeille par leur porteur) sur
   // lesquels une équipe ou un comité de cette personne a déjà répondu. Les autres projets
   // supprimés n'y apparaissent pas : personne n'y a travaillé, ils ne regardent que le porteur.
-  const abandonedComplianceProjects = useMemo(() => {
+  const trashedComplianceProjects = useMemo(() => {
     if (!currentUserEmail || !isComplianceActor || !Array.isArray(trashedProjects) || trashedProjects.length === 0) {
       return [];
     }
@@ -932,6 +950,22 @@ export const HomeScreen = ({
       .filter((entry) => entry.triggeredPerimeters.length > 0)
       .sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
   }, [currentUserCommittees, currentUserEmail, isComplianceActor, language, teams, trashedProjects]);
+
+  // « Abandonnés / en standby » : les projets sortis du circuit par leur porteur (standby,
+  // annulation) ou faute de réponse à la relance, puis ceux qu'il a supprimés.
+  const abandonedComplianceProjects = useMemo(() => {
+    const outOfCircuit = complianceTriggeredProjects
+      .filter((entry) => entry.lifecycle !== PROJECT_LIFECYCLE_ACTIVE)
+      .map((entry) => ({
+        ...entry,
+        openPerimeters: [],
+        lifecycleAt: getProjectHold(entry.project?.answers)?.at
+          || getActivityCheck(entry.project?.answers).reminderSentAt
+          || ''
+      }))
+      .sort((a, b) => String(b.lifecycleAt).localeCompare(String(a.lifecycleAt)));
+    return [...outOfCircuit, ...trashedComplianceProjects];
+  }, [complianceTriggeredProjects, trashedComplianceProjects]);
 
   const displayedComplianceProjects = complianceProjectsView === 'abandoned'
     ? abandonedComplianceProjects
@@ -1975,6 +2009,35 @@ export const HomeScreen = ({
     setInspirationFiltersState(buildInitialFiltersState(normalizedInspirationFilters));
   };
 
+  // Standby, annulation déclarée, ou abandon déduit de la relance d'inactivité (projectHold.js).
+  const renderLifecycleBadge = (project, lifecycle) => {
+    const hold = getProjectHold(project?.answers);
+    const isStandby = lifecycle === PROJECT_HOLD_STANDBY;
+    const isCancelledHold = lifecycle === PROJECT_HOLD_CANCELLED;
+    const Icon = isStandby ? Pause : isCancelledHold ? XCircle : Clock;
+    const date = formatDate(
+      hold?.at || getActivityCheck(project?.answers).reminderSentAt,
+      language,
+      t('home.dateUnknown')
+    );
+    const key = isStandby ? 'standby' : isCancelledHold ? 'cancelledHold' : 'inactive';
+    return (
+      <span
+        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold ${
+          isCancelledHold
+            ? 'border-red-200 bg-red-50 text-red-700'
+            : 'border-amber-200 bg-amber-50 text-amber-800'
+        }`}
+        title={t(`home.lifecycle.${key}Title`, { date })}
+        data-testid={`project-lifecycle-badge-${project.id}`}
+        data-lifecycle={lifecycle}
+      >
+        <Icon className="w-3 h-3" aria-hidden="true" />
+        {t(`home.lifecycle.${key}`)}
+      </span>
+    );
+  };
+
   const renderProjectCard = (project, { teamEntry = null, isLeaving = false } = {}) => {
     // Une carte « Mon équipe » est une carte de consultation : le manager n'est ni porteur ni
     // co-porteur, aucune action d'écriture n'a donc à y figurer, même pour un administrateur.
@@ -2038,6 +2101,9 @@ export const HomeScreen = ({
       && canSetProjectVisibility(project);
     const validation = (isDraft || isCancelled) ? null : getProjectValidationStatus(project);
     const validationBadge = validation ? VALIDATION_BADGE_META[validation.status] : null;
+    const projectLifecycle = project.status === 'submitted' ? getProjectLifecycleState(project) : PROJECT_LIFECYCLE_ACTIVE;
+    const isAwaitingActivityConfirmation = !isTeamCard && projectLifecycle === PROJECT_LIFECYCLE_ACTIVE
+      && isActivityConfirmationAwaited(project);
     const ValidationIcon = validationBadge?.icon;
     const feedbackCount = showcaseFeedbackCounts[project.id] || 0;
     // Le dernier tour ne peut rien bloquer : il ne lui reste que d'être vu. Deux états valent
@@ -2134,7 +2200,9 @@ export const HomeScreen = ({
           </div>
           <div className="flex shrink-0 items-start gap-3">
             <div className="flex flex-col items-end gap-2">
-              {validationBadge ? (
+              {projectLifecycle !== PROJECT_LIFECYCLE_ACTIVE ? (
+                renderLifecycleBadge(project, projectLifecycle)
+              ) : validationBadge ? (
                 <span
                   className={`inline-flex items-center gap-1 whitespace-nowrap px-3 py-1 text-xs font-semibold rounded-full border ${validationBadge.className}`}
                   title={t(validationBadge.tooltipKey, {
@@ -2155,6 +2223,16 @@ export const HomeScreen = ({
                   className={`whitespace-nowrap px-3 py-1 text-xs font-semibold rounded-full border ${projectStatus.className}`.trim()}
                 >
                   {projectStatus.label}
+                </span>
+              )}
+              {isAwaitingActivityConfirmation && (
+                <span
+                  className="inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold rounded-full border border-amber-200 bg-amber-50 text-amber-800"
+                  title={t('home.lifecycle.awaitingTitle')}
+                  data-testid={`project-activity-awaited-${project.id}`}
+                >
+                  <Clock className="w-3 h-3" aria-hidden="true" />
+                  {t('home.lifecycle.awaiting')}
                 </span>
               )}
               {isPubliclyVisible && (
@@ -2664,7 +2742,9 @@ export const HomeScreen = ({
                           )}
                         </div>
                         <div className="flex items-center gap-3">
-                          {complianceProjectsView === 'abandoned' ? (
+                          {complianceProjectsView === 'abandoned' && projectEntry.lifecycle && projectEntry.lifecycle !== PROJECT_LIFECYCLE_ACTIVE ? (
+                            renderLifecycleBadge(project, projectEntry.lifecycle)
+                          ) : complianceProjectsView === 'abandoned' ? (
                             <span
                               className="inline-flex items-center gap-1 rounded-full border border-gray-300 bg-gray-100 px-2.5 py-1 text-xs font-semibold text-gray-600"
                               title={t('home.abandonedBadgeTitle', { date: formatDate(projectEntry.deletedAt, language, t('home.dateUnknown')) })}

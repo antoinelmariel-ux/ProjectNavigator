@@ -950,6 +950,15 @@ side rail or table of contents any more. An expert gets no top block, only the l
   messages plus every new one stay visible, older ones collapse into « Afficher N messages plus
   anciens »; a committee's opinion stays pinned. A link to a precise message expands the whole
   thread (`expandedThreads`), which `e2e/stakes-entry-points.spec.js` relies on.
+- **Opinion and exchanges are two blocks of a card.** A team card holds an « Avis » block
+  (`team-opinion-block-<id>`, toggle `team-opinion-toggle-<id>`, the opinion `#compliance-opinion-team-<id>`
+  and its editor) then an « Échanges » block (`team-exchanges-block-<id>`, thread + composer
+  `team-composer-<id>`), each with its own heading; a committee card the same
+  (`committee-opinion-block-<id>` with the pinned opinion, `committee-exchanges-block-<id>`). Writing
+  an opinion and asking a question are separate gestures, keep them apart.
+- **Requesting a committee names it and lists its participants** (president, vice-president, members:
+  `listCommitteeParticipants` in `validationCommittee.js`) next to the button, so the owner knows who
+  they are asking.
 - **Team cards are rows**: name, a one-line summary (risks, points, last message and who wrote it)
   and the status chip; no status-coloured border (only chips carry colour). Under each thread an
   input-like button (accessible name « Répondre : … ») opens the editor; experts also get « Donner
@@ -1025,9 +1034,11 @@ must not reach a queue, a reminder or a dashboard.
   and a bare claim never count). It then goes through the old hard-delete path, satellite lists
   included. Once an expert has answered, the same button only stamps `purgedByOwnerAt`: the project
   leaves the owner's trash but survives for the experts — their work is not the owner's to erase.
-- **« Abandonnés »** is a tab of the experts' triggered-projects section: every trashed project
-  (in the owner's trash or purged from it) on which one of *that person's* teams/committees has
-  answered. A trashed project nobody answered is invisible to experts.
+- **« Abandonnés / en standby »** is a tab of the experts' triggered-projects section: first the
+  projects taken out of the circuit (standby, cancelled, no answer to the inactivity reminder — see
+  « Standby, cancellation and inactivity » below), then every trashed project (in the owner's trash
+  or purged from it) on which one of *that person's* teams/committees has answered. A trashed
+  project nobody answered is invisible to experts.
 - **A link never opens a trashed or deleted project** — shared showcase (`?sv=`), `?showcase=` or a
   notification's synthesis link alike. The pending-link effect in `App.jsx` routes it to
   `SubmissionCancelledNotice` with `reason: 'trashed'`, or `'missing'` once the project list has
@@ -1035,6 +1046,71 @@ must not reach a queue, a reminder or a dashboard.
   after a failed load, which would announce a deletion that didn't happen). The one exception is
   the synthesis link for an expert who answered (`isRespondingExpert`), consistent with « Abandonnés ».
 - Tests: `test/projectTrash.test.mjs`, `e2e/project-trash.spec.js`.
+
+## Standby, cancellation and inactivity (`projectHold.js`)
+
+A sent project can be put **on standby** or **cancelled** by its owner at any time (`ProjectHoldPanel.jsx`
+at the top of « Enjeux du projet », `handleSetProjectHold` in `App.jsx`). The state lives in
+`answers.__project_hold__` (`{state, at, by, note, history}`, no new column) — it is **not** the trash:
+the project stays in « Mes projets » with a badge that takes the validation badge's slot, keeps its
+status and opinions, and « Réactiver le projet » (`handleResumeProject`) clears the state and keeps the
+history. Every expert of the project (solicited teams with routing/absences, not auto-validated, not
+deferred, plus triggered committees' members — `notifyProjectExperts`) is mailed on standby, cancel
+and on reactivation (only if the project was out of the circuit). Cancelling also releases upcoming
+committee passages, like the trash.
+
+- **Inactivity**: a sent project, neither validated, on hold, trashed nor a demo, with **no action for
+  30 days** gets a reminder mail to the owner side (`PROJECT_ACTIVITY_CHECK_OWNER`) whose button
+  (`?projectActivity=active`) confirms in one click; without any action **15 days** after the reminder
+  it is *considered* abandoned. Nothing writes « abandoned »: `getProjectLifecycleState` derives it from
+  `__activity_check__.reminderSentAt` and the last action, so any action lifts it.
+- **« Action » is read from the project markers, never from `lastUpdated`** (`getLastProjectActivityAt`:
+  every `*At` date in the compliance comments, submission history, final round, launch, committee
+  requests, manual teams, staged consultation, meeting requests, hold and activity check, plus
+  `submittedAt`; any key containing `reminder` is ignored). `lastUpdated` moves on every autosave,
+  including the one that stores the reminder date.
+- The reminder pass runs in the session of the owner, a co-owner or a contact of one of the project's
+  teams — **not an admin as such**, whose session would write into every project at once (that broke
+  `compliance-bench.spec.js` on the mock projects). `reminderSentAt` makes it idempotent.
+- **Out of the circuit** (`isProjectOutOfCircuit`: standby, cancelled or abandoned) = out of the expert
+  queue tabs (`activeComplianceProjects` in `HomeScreen.jsx`) and into « Abandonnés / en standby », out
+  of the claim/unclaimed reminder passes, the launch reminders and signals, and the committee chairs'
+  list of projects to book.
+- Tests: `test/projectHold.test.mjs`, `e2e/meeting-request-and-hold.spec.js`.
+
+## Mail buttons that answer from the mail (`emailActions.js`)
+
+A mail cannot record anything: `notify({ actions: [{label, urlParams, tone}] })` renders buttons
+(`buildActionsBlock`, http(s) only) whose links open the app with a parameter. The link parsing in `App.jsx`
+(`readEmailAction`, `pendingEmailActionRef` in `App.jsx`) keeps it, removes it from the URL, and the
+pending-link effect records the answer **under the signed-in identity, after checking its rights**,
+before opening the project (opening first would load the pre-answer state that the sync then rewrites).
+Two actions exist: `meetingResponse=yes|no` (+ `meetingTeam`) and `projectActivity=active`. Refused
+in « Voir en tant que » (notice), never re-applied on reload.
+
+## Meeting with the internal experts (« Réunion demandée »)
+
+An expert of the project asks, from the team block of « Enjeux du projet » (`MeetingRequestPanel.jsx`),
+to meet the other experts and the owner. `src/utils/meetingRequests.js`, marker
+`answers.__meeting_requests__` (one open round, older rounds in `history`):
+
+- **A separate marker, never an opinion**: the requester keeps their opinion; the team header gets a
+  « Réunion demandée » badge (`team-meeting-badge-<teamId>`). While a meeting is pending (open round
+  with a « yes », or organized and not yet over) `computeProjectValidationStatus` cannot return
+  `validated` (it stays `pending`, `meetingPending` in the result).
+- **Who is asked**: the claim-aware recipients of every *other* team of the project, minus
+  auto-validated and deferred teams (`handleRequestMeeting`) — committees are not asked, they meet in
+  sessions. The mail (`MEETING_REQUESTED_TEAM`) carries « I want to be invited » / « I do not need to
+  attend » buttons; « yes » puts that person (and their team badge) in « Réunion demandée ».
+  `notified` remembers who was asked.
+- **Organizing** (owner/co-owner, « Organiser une réunion avec les Experts Internes »): date, time,
+  duration, then an `.ics` download (`src/utils/meetingInvitation.js`, RFC 5545, folded lines):
+  **required** = those who said yes, **optional** = those asked who have not answered, those who said
+  no are not invited; link to the project in the body. The app sends nothing and creates no Teams
+  meeting: the owner opens the file in Outlook, adds the Teams link there and sends it. Organizing
+  closes the round (`organizedAt`, `scheduledAt`); a later request opens a new round.
+- Tests: `test/meetingRequests.test.mjs`, `test/meetingInvitation.test.mjs`, `test/emailActions.test.mjs`,
+  `e2e/meeting-request-and-hold.spec.js`.
 
 ## Project validation status (home cards)
 

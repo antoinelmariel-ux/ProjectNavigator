@@ -39,7 +39,13 @@ export const NOTIFICATION_TYPES = {
   COMMITTEE_PASSAGE_CHANGED_OWNER: 'committee-passage-changed-owner',
   COMMITTEE_SESSION_CHANGED: 'committee-session-changed',
   COMMITTEE_PASSAGE_REMINDER: 'committee-passage-reminder',
-  COMMITTEE_PLANNING_REMINDER: 'committee-planning-reminder'
+  COMMITTEE_PLANNING_REMINDER: 'committee-planning-reminder',
+  MEETING_REQUESTED_TEAM: 'meeting-requested-team',
+  MEETING_REQUESTED_OWNER: 'meeting-requested-owner',
+  PROJECT_ON_HOLD_TEAM: 'project-on-hold-team',
+  PROJECT_CANCELLED_BY_OWNER_TEAM: 'project-cancelled-by-owner-team',
+  PROJECT_RESUMED_TEAM: 'project-resumed-team',
+  PROJECT_ACTIVITY_CHECK_OWNER: 'project-activity-check-owner'
 };
 
 const quoted = (value) => `"${value}"`;
@@ -524,6 +530,81 @@ export const NOTIFICATION_CATALOG = {
       'Post your remarks directly in the project stakes page: the project owner will be notified automatically.'
     ],
     reason: () => 'your team was not identified automatically and was added manually to this project.'
+  },
+
+  // Un expert demande à réunir les experts et le porteur. Les autres experts répondent d'un
+  // clic, depuis le mail : les deux boutons ouvrent l'application, qui enregistre la réponse
+  // sous l'identité de la personne connectée (le mail lui-même ne peut rien enregistrer).
+  [NOTIFICATION_TYPES.MEETING_REQUESTED_TEAM]: {
+    actionType: 'Meeting requested',
+    intro: (ctx) =>
+      `${ctx.actorName} asked for a meeting between the internal experts and the owner of the project ${quoted(ctx.projectName)}.`,
+    expected: () => [
+      'Click one of the two buttons above to say whether you want to be invited.',
+      'If you want to take part, your status on the project becomes “Meeting requested” and the project owner will invite you.',
+      'If you do not answer, you will be invited as an optional attendee.'
+    ],
+    reason: (ctx) =>
+      ctx.teamNames.length > 0
+        ? `your team (${ctx.teamNames.join(', ')}) is involved in the review of this project.`
+        : 'your team is involved in the review of this project.'
+  },
+
+  [NOTIFICATION_TYPES.MEETING_REQUESTED_OWNER]: {
+    actionType: 'Experts request a meeting',
+    intro: (ctx) =>
+      `${ctx.actorName} would like to meet you, together with the other internal experts, about your project ${quoted(ctx.projectName)}.`,
+    expected: () => [
+      'Open the project stakes page in Project Navigator: the experts who want to attend are listed there.',
+      'Use “Organize a meeting with the internal experts” to prepare the Outlook invitation: experts who asked for the meeting are required attendees, those who have not answered yet are optional.'
+    ],
+    reason: () => 'you are the owner or co-owner of this project.'
+  },
+
+  // Standby / annulation déclarés par le porteur : tous les experts du projet sont prévenus, pour
+  // qu'aucun ne continue à travailler sur un dossier arrêté.
+  [NOTIFICATION_TYPES.PROJECT_ON_HOLD_TEAM]: {
+    actionType: 'Project put on standby',
+    intro: (ctx) => `${ctx.actorName} put the project ${quoted(ctx.projectName)} on standby.`,
+    expected: () => [
+      'You can pause your review of this project: it now appears under “Abandoned / on standby” in your queue.',
+      'You will be notified if the project owner resumes it.'
+    ],
+    reason: () => 'your team or committee is involved in the review of this project.'
+  },
+
+  [NOTIFICATION_TYPES.PROJECT_CANCELLED_BY_OWNER_TEAM]: {
+    actionType: 'Project cancelled by its owner',
+    intro: (ctx) => `${ctx.actorName} cancelled the project ${quoted(ctx.projectName)}.`,
+    expected: () => [
+      'No further review is expected from you on this project: it now appears under “Abandoned / on standby” in your queue.',
+      'Your opinions and exchanges are kept with the project.'
+    ],
+    reason: () => 'your team or committee is involved in the review of this project.'
+  },
+
+  [NOTIFICATION_TYPES.PROJECT_RESUMED_TEAM]: {
+    actionType: 'Project resumed',
+    intro: (ctx) => `${ctx.actorName} resumed the project ${quoted(ctx.projectName)}.`,
+    expected: () => [
+      'The project is back in your queue: open its stakes page to pick up where you left off.',
+      'Your opinion and the exchanges already written are unchanged; nothing else is needed if they still hold.'
+    ],
+    reason: () => 'your team or committee is involved in the review of this project.'
+  },
+
+  // Relance d'inactivité : le bouton confirme d'un clic, dans l'application, que le projet est
+  // toujours en cours. Sans réponse, le projet est considéré comme abandonné 15 jours plus tard.
+  [NOTIFICATION_TYPES.PROJECT_ACTIVITY_CHECK_OWNER]: {
+    actionType: 'Is your project still in progress?',
+    intro: (ctx) =>
+      `No activity has been recorded on your project ${quoted(ctx.projectName)} for 30 days.`,
+    expected: () => [
+      'If the project is still in progress, click “My project is still in progress” above: nothing else is needed.',
+      'If it is paused or stopped, open it and declare it on standby or cancelled: the experts will be informed.',
+      'Without an answer within 15 days, the project will be considered abandoned and the experts will stop working on it.'
+    ],
+    reason: () => 'you are the owner or co-owner of this project.'
   }
 };
 
@@ -568,6 +649,27 @@ export const truncate = (value, max = 600) => {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 };
 
+// Boutons d'action d'un mail (« je souhaite être invité », « mon projet est toujours en
+// cours »…) : de simples liens vers l'application, qui enregistre la réponse à l'ouverture sous
+// l'identité de la personne connectée. Un lien sans URL http(s) est ignoré.
+const ACTION_TONES = {
+  primary: 'background:#1d4ed8;color:#ffffff;border:1px solid #1d4ed8',
+  secondary: 'background:#ffffff;color:#1d4ed8;border:1px solid #1d4ed8'
+};
+
+export const buildActionsBlock = (actions) => {
+  const valid = (Array.isArray(actions) ? actions : []).filter((action) => action
+    && typeof action.label === 'string' && action.label.trim()
+    && typeof action.url === 'string' && /^https?:\/\//i.test(action.url));
+  if (valid.length === 0) {
+    return '';
+  }
+  return '<p data-cn-actions="true" style="margin:16px 0">' + valid.map((action) => {
+    const tone = ACTION_TONES[action.tone] || ACTION_TONES.primary;
+    return `<a href="${escapeHtml(action.url)}" style="display:inline-block;margin:0 8px 8px 0;padding:8px 16px;border-radius:6px;font-weight:600;text-decoration:none;${tone}">${escapeHtml(action.label.trim())}</a>`;
+  }).join('') + '</p>';
+};
+
 export const buildNotification = ({
   type,
   projectName,
@@ -579,7 +681,8 @@ export const buildNotification = ({
   excerpt = '',
   appUrl = '',
   occurredAt = '',
-  messages = null
+  messages = null,
+  actions = []
 } = {}) => {
   const definition = NOTIFICATION_CATALOG[type];
   if (!definition) {
@@ -716,10 +819,13 @@ export const buildNotification = ({
     ? `<p style="margin:20px 0"><a href="${escapeHtml(appUrl)}" style="color:#1d4ed8">Open the project in Project Navigator</a></p>`
     : '';
 
+  const actionsBlock = buildActionsBlock(actions);
+
   const body =
     open +
     '<p>Hello,</p>' +
     intro +
+    actionsBlock +
     excerptBlock +
     linkBlock +
     factsTable +

@@ -246,3 +246,27 @@ export const getTriggeredValidationCommittees = (config, context = {}) => {
     (committee) => forcedCommitteeIds.includes(committee.id) || shouldTriggerCommittee(committee, context)
   );
 };
+
+// Qui siège dans un comité, pour l'annoncer avant de le solliciter : le président, puis le
+// co-président, puis les autres membres dans l'ordre du back-office. Un président choisi hors
+// de la liste des membres reste affiché : c'est lui qui anime la séance.
+export const listCommitteeParticipants = (committee) => {
+  const president = typeof committee?.presidentEmail === 'string' ? committee.presidentEmail.trim().toLowerCase() : '';
+  const vicePresident = typeof committee?.vicePresidentEmail === 'string'
+    ? committee.vicePresidentEmail.trim().toLowerCase()
+    : '';
+  const members = normalizeEmails(committee?.emails ?? committee?.contacts);
+  const seen = new Set();
+  const participants = [];
+  const push = (email, role) => {
+    if (!email || seen.has(email)) {
+      return;
+    }
+    seen.add(email);
+    participants.push(role ? { email, role } : { email });
+  };
+  push(president, 'president');
+  push(vicePresident, 'vicePresident');
+  members.forEach((email) => push(email.toLowerCase(), ''));
+  return participants;
+};

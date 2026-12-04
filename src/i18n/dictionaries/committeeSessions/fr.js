@@ -322,6 +322,12 @@ export default {
     sectionTitle: 'Solliciter un comité',
     title: 'Comités que vous pouvez solliciter',
     requestButton: 'Solliciter le comité {{name}}',
+    participantsLabel: '[[count|Expert participant|Experts participants]] :',
+    noParticipants: 'aucun membre renseigné pour le moment.',
+    roles: {
+      president: 'président·e',
+      vicePresident: 'co-président·e'
+    },
     withdrawButton: 'Annuler la demande',
     withdrawConfirm: {
       title: 'Annuler la demande pour le comité {{name}} ?',

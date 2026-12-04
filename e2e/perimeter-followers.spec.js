@@ -67,9 +67,9 @@ test.describe('Ajouter un collègue de l’équipe au suivi d’un projet', () =
       .toEqual(['laure.chevalier@lfb.fr']);
 
     // Un avis enregistré ensuite repart du brouillon de l'éditeur : il ne doit pas perdre le suiveur.
-    await page.getByRole('button', { name: /Modifier le commentaire/ }).first().click();
+    await page.getByRole('button', { name: /Donner votre avis|Modifier l’avis/ }).first().click();
     await page.locator('select[id^="compliance-status-"]').first().selectOption('pending_information');
-    await page.getByRole('button', { name: 'Enregistrer le commentaire' }).click();
+    await page.getByRole('button', { name: 'Enregistrer l’avis' }).click();
     await expect
       .poll(async () => {
         const entry = await readStoredControlePubEntry(page);
