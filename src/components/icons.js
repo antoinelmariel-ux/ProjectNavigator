@@ -192,6 +192,10 @@ export const Search = createIcon(
   </React.Fragment>
 );
 
+export const Filter = createIcon(
+  <path d="M4 5h16l-6 7.5V19l-4 1.5v-8L4 5z" />
+);
+
 export const Target = createIcon(
   <React.Fragment>
     <circle cx="12" cy="12" r="9" />

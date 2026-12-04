@@ -88,6 +88,7 @@ import {
   STAGED_CONSULTATION_KEY,
   buildPerimeterKey,
   getDeferredPerimeterKeys,
+  getDeferredPerimeters,
   getSolicitablePerimeters,
   getStagedConsultation,
   withPerimetersSolicited,
@@ -133,6 +134,7 @@ import {
 } from './utils/inspirationConfig.js';
 import {
   getRequestableValidationCommittees,
+  listCommitteeParticipants,
   normalizeValidationCommitteeConfig
 } from './utils/validationCommittee.js';
 import {
@@ -155,7 +157,46 @@ import {
   readNotificationFocus
 } from './utils/notificationLinks.js';
 import { resolveTeamRecipients } from './utils/teamMemberRules.js';
-import { resolveEffectiveTeamComplianceEntry } from './utils/complianceAutoValidation.js';
+import { isTeamAutoValidated, resolveEffectiveTeamComplianceEntry } from './utils/complianceAutoValidation.js';
+import {
+  MEETING_ANSWER_NO,
+  MEETING_ANSWER_YES,
+  MEETING_COMMITTEE_PARAM,
+  MEETING_REQUESTS_KEY,
+  MEETING_RESPONSE_PARAM,
+  MEETING_TEAM_PARAM,
+  buildMeetingAttendees,
+  getMeetingRequest,
+  isMeetingRequestOpen,
+  withMeetingOrganized,
+  withMeetingRequested,
+  withMeetingResponse
+} from './utils/meetingRequests.js';
+import { buildMeetingIcs } from './utils/meetingInvitation.js';
+import {
+  ACTIVITY_CHECK_KEY,
+  PROJECT_HOLD_CANCELLED,
+  PROJECT_HOLD_KEY,
+  PROJECT_HOLD_STANDBY,
+  PROJECT_LIFECYCLE_ACTIVE,
+  getProjectLifecycleState,
+  isActivityReminderDue,
+  isEligibleForActivityCheck,
+  isProjectOnHold,
+  isProjectOutOfCircuit,
+  withActivityConfirmed,
+  withActivityReminderSent,
+  withProjectHold,
+  withProjectResumed
+} from './utils/projectHold.js';
+import {
+  EMAIL_ACTION_ACTIVITY,
+  EMAIL_ACTION_MEETING,
+  EMAIL_ACTION_PARAM_NAMES,
+  PROJECT_ACTIVITY_CONFIRM,
+  PROJECT_ACTIVITY_PARAM,
+  readEmailAction
+} from './utils/emailActions.js';
 import { normalizeTeamContacts } from './utils/teamContacts.js';
 import {
   FOLLOWER_ACTION_ADD,
@@ -233,6 +274,8 @@ import {
 } from './utils/committeeSessions.js';
 import { committeeSessionsProvider } from './utils/committeeSessionsProvider.js';
 import { committeeInvitationsProvider } from './utils/committeeInvitationsProvider.js';
+import { projectActivityProvider } from './utils/projectActivityProvider.js';
+import { buildProjectActivityRow, getReminderSentAtToAdopt, selectProjectActivityRowsToSync } from './utils/projectActivitySync.js';
 import { applyProjectMembers, computeSessionInvitations, selectInvitationsToSync } from './utils/committeeInvitations.js';
 import { describeCommitteeSessionForEmail } from './utils/committeeSessionEmails.js';
 import { useCommitteeSessionActions } from './hooks/useCommitteeSessionActions.js';
@@ -262,7 +305,7 @@ import { isSharePointMode, withWebViewEnv } from './config/sharepointConfig.js';
 import { REFERENTIAL_FILES, loadReferentials } from './utils/referentialStore.js';
 import { listPossiblyDeletedProjects, mergeServerAndLocalProjects } from './utils/syncMerge.js';
 import { queueNotification } from './utils/notificationQueue.js';
-import { MESSAGE_FIRST_NOTIFICATION_TYPES, NOTIFICATION_TYPES, buildNotification } from './utils/notificationTemplates.js';
+import { MESSAGE_FIRST_NOTIFICATION_TYPES, NOTIFICATION_TYPES, buildNotification, escapeHtml } from './utils/notificationTemplates.js';
 import { buildNotificationGroupKey } from './utils/notificationGrouping.js';
 import { resolveLocalizedText } from './utils/localizedContent.js';
 import { DEFAULT_LANGUAGE } from './i18n/languages.js';
@@ -1089,6 +1132,10 @@ export const App = () => {
   const [areCommitteeInvitationsLoaded, setAreCommitteeInvitationsLoaded] = useState(false);
   const committeeInvitationRecordsRef = useRef(committeeInvitationRecords);
   committeeInvitationRecordsRef.current = committeeInvitationRecords;
+  // Relance d'inactivité en mode SharePoint (CN_ProjectActivity, projectActivitySync.js) : une
+  // ligne par projet, par id. `null` tant que la liste n'a pas été lue — ou si elle ne peut pas
+  // l'être (pas encore créée) : la relance reste alors faite par l'application, comme en local.
+  const [projectActivityRecords, setProjectActivityRecords] = useState(null);
   const [isBackOfficeUnlocked, setIsBackOfficeUnlocked] = useState(false);
   const [backOfficeAuthError, setBackOfficeAuthError] = useState(null);
   const [isBackOfficePromptOpen, setIsBackOfficePromptOpen] = useState(false);
@@ -1314,6 +1361,10 @@ export const App = () => {
   const [committeeAgendaSessionId, setCommitteeAgendaSessionId] = useState(null);
   const pendingProjectViewRef = useRef(null);
   const pendingNotificationFocusRef = useRef(null);
+  // Réponse donnée d'un clic dans un mail (« je souhaite être invité », « mon projet est toujours
+  // en cours ») : enregistrée à l'arrivée, sous l'identité de la personne connectée, sur le projet
+  // que le lien ouvre.
+  const pendingEmailActionRef = useRef(null);
   // Destinataires du mail principal d'une réponse de fil (au porteur ou à l'équipe), pour que le
   // mail « réponse à votre message » ne parte pas une seconde fois aux mêmes personnes.
   const lastThreadReplyMailRef = useRef({ key: '', emails: [] });
@@ -1334,6 +1385,7 @@ export const App = () => {
   const rulesQueueRef = useRef(null);
   const sampleProjectsQueueRef = useRef(null);
   const committeeInvitationsQueueRef = useRef(null);
+  const projectActivityQueueRef = useRef(null);
   const teamsQueueRef = useRef(null);
   const committeesQueueRef = useRef(null);
   const faqQueueRef = useRef(null);
@@ -1499,6 +1551,16 @@ export const App = () => {
 
     const occurredAt = new Date().toISOString();
     const appUrl = descriptor.appUrl || buildNotificationUrl(project.id, descriptor.view, descriptor.focus, descriptor.urlParams);
+    const actions = (Array.isArray(descriptor.actions) ? descriptor.actions : []).map((action) => ({
+      label: action?.label || '',
+      tone: action?.tone || 'primary',
+      url: action?.url || buildNotificationUrl(
+        project.id,
+        descriptor.view,
+        descriptor.focus,
+        { ...(descriptor.urlParams || {}), ...(action?.urlParams || {}) }
+      )
+    }));
     const templateInput = {
       type: descriptor.type,
       projectName: project.projectName,
@@ -1509,7 +1571,8 @@ export const App = () => {
       teamNames: descriptor.teamNames,
       excerpt: descriptor.excerpt,
       appUrl,
-      occurredAt
+      occurredAt,
+      actions
     };
 
     let notification;
@@ -1988,6 +2051,16 @@ export const App = () => {
       pendingProjectViewRef.current = rawView === 'synthesis' || rawView === 'questionnaire' ? rawView : null;
       // Un lien partagé de vitrine ne vise jamais un message : seule une notification le fait.
       pendingNotificationFocusRef.current = sharedLink ? null : readNotificationFocus(params);
+      pendingEmailActionRef.current = sharedLink ? null : readEmailAction(params);
+      if (pendingEmailActionRef.current) {
+        try {
+          const cleanedUrl = new URL(window.location.href);
+          EMAIL_ACTION_PARAM_NAMES.forEach((name) => cleanedUrl.searchParams.delete(name));
+          window.history.replaceState(window.history.state, '', cleanedUrl.toString());
+        } catch {
+          // URL laissée telle quelle : rejouer la même réponse ne change rien.
+        }
+      }
     }
 
     if (resolvedShowcaseMode) {
@@ -2320,7 +2393,8 @@ const updateProjectFilters = useCallback((updater) => {
           faqServerEntries,
           serverCommitteeSessions,
           serverCommitteeInvitations,
-          committeeEntries
+          committeeEntries,
+          serverProjectActivity
         ] =
           await Promise.all([
             dataProvider.listProjects(),
@@ -2345,7 +2419,8 @@ const updateProjectFilters = useCallback((updater) => {
             committeeInvitationsProvider ? committeeInvitationsProvider.listAllInvitations().catch(() => null) : null,
             // `null` = échec de lecture (liste pas encore créée, droits) : on garde les comités
             // locaux ou de l'ancien settings.json plutôt que de les confondre avec une liste vide.
-            committeesProvider.listAllCommittees().catch(() => null)
+            committeesProvider.listAllCommittees().catch(() => null),
+            projectActivityProvider ? projectActivityProvider.listAll().catch(() => null) : null
           ]);
 
         if (cancelled) {
@@ -2399,6 +2474,13 @@ const updateProjectFilters = useCallback((updater) => {
             return acc;
           }, {}));
           setAreCommitteeInvitationsLoaded(true);
+        }
+
+        if (Array.isArray(serverProjectActivity)) {
+          setProjectActivityRecords(serverProjectActivity.reduce((acc, record) => {
+            acc[record.projectId] = record;
+            return acc;
+          }, {}));
         }
 
         if (Array.isArray(faqServerEntries)) {
@@ -3759,6 +3841,18 @@ const updateProjectFilters = useCallback((updater) => {
       })
       : null;
 
+    projectActivityQueueRef.current = projectActivityProvider
+      ? createRetryQueue({
+        processItem: async (row) => {
+          const { record } = await projectActivityProvider.syncRow(row, { userEmail: currentUserEmail });
+          if (record) {
+            setProjectActivityRecords((prev) => ({ ...(prev || {}), [row.projectId]: record }));
+          }
+        },
+        getItemKey: (row) => row.projectId
+      })
+      : null;
+
     sampleProjectsQueueRef.current = createRetryQueue({
       processItem: async (payload) => {
         if (payload.action === 'remove') {
@@ -3959,6 +4053,7 @@ const updateProjectFilters = useCallback((updater) => {
       committeesQueueRef.current?.flush();
       sampleProjectsQueueRef.current?.flush();
       committeeInvitationsQueueRef.current?.flush();
+      projectActivityQueueRef.current?.flush();
       faqQueueRef.current?.flush();
       inspirationsQueueRef.current?.flush();
     };
@@ -4272,7 +4367,7 @@ const updateProjectFilters = useCallback((updater) => {
   );
 
   const launchSignalsByProject = useMemo(() => liveProjects.reduce((acc, project) => {
-    if (!project?.id || project.status !== 'submitted') {
+    if (!project?.id || project.status !== 'submitted' || isProjectOutOfCircuit(project)) {
       return acc;
     }
 
@@ -5592,7 +5687,7 @@ const updateProjectFilters = useCallback((updater) => {
     const dueReminders = [];
 
     projects.forEach((project) => {
-      if (!project?.id || project.status !== 'submitted' || isProjectTrashed(project)) {
+      if (!project?.id || project.status !== 'submitted' || isProjectTrashed(project) || isProjectOutOfCircuit(project)) {
         return;
       }
 
@@ -5709,7 +5804,7 @@ const updateProjectFilters = useCallback((updater) => {
     const dueReminders = [];
 
     projects.forEach((project) => {
-      if (!project?.id || project.status !== 'submitted' || isProjectTrashed(project)) {
+      if (!project?.id || project.status !== 'submitted' || isProjectTrashed(project) || isProjectOutOfCircuit(project)) {
         return;
       }
 
@@ -5829,7 +5924,8 @@ const updateProjectFilters = useCallback((updater) => {
     }
 
     projects.forEach((project) => {
-      if (!project?.id || project.status !== 'submitted' || isProjectTrashed(project) || !canManageProject(project)) {
+      if (!project?.id || project.status !== 'submitted' || isProjectTrashed(project) || isProjectOutOfCircuit(project)
+        || !canManageProject(project)) {
         return;
       }
 
@@ -7190,6 +7286,559 @@ const updateProjectFilters = useCallback((updater) => {
     return updatedProject;
   }, []);
 
+  // Écrit un ou plusieurs marqueurs de niveau projet (réunion demandée, standby…) sur n'importe
+  // quel projet, actif ou non. Le projet actif est aussi mis à jour dans `answers`, sinon la
+  // synchronisation suivante réécrirait l'ancienne valeur.
+  const applyProjectAnswersPatch = useCallback((projectId, patch) => {
+    const targetProject = projectsRef.current.find((entry) => entry?.id === projectId);
+    if (!targetProject || !patch || typeof patch !== 'object') {
+      return null;
+    }
+    const now = new Date().toISOString();
+    const updatedProject = {
+      ...targetProject,
+      answers: { ...(targetProject.answers || {}), ...patch },
+      lastUpdated: now
+    };
+    setProjects((prevProjects) => prevProjects.map((entry) => (
+      entry?.id === projectId
+        ? { ...entry, answers: { ...(entry.answers || {}), ...patch }, lastUpdated: now }
+        : entry
+    )));
+    if (projectId === activeProjectId) {
+      setAnswers((prevAnswers) => ({ ...(prevAnswers || {}), ...patch }));
+      setHasUnsavedChanges(true);
+    } else {
+      const expectedRowVersion = typeof updatedProject.rowVersion === 'number' ? updatedProject.rowVersion : undefined;
+      autosaveQueueRef.current?.enqueue({ project: updatedProject, expectedRowVersion });
+    }
+    return updatedProject;
+  }, [activeProjectId, setHasUnsavedChanges]);
+
+  const getProjectExpertTeams = useCallback((project) => {
+    const analysisTeamIds = Array.isArray(project?.analysis?.teams) ? project.analysis.teams : [];
+    return (Array.isArray(teams) ? teams : []).filter((team) => team?.id && analysisTeamIds.includes(team.id));
+  }, [teams]);
+
+  const isContactOfTeam = useCallback((team, email) => Boolean(email) && normalizeTeamContacts(team)
+    .some((contact) => normalizeEmail(contact) === email), []);
+
+  // Comités de validation déclenchés sur le projet et déjà sollicités (pas ceux qu'une
+  // consultation par vagues garde pour plus tard) : leurs membres sont des experts du projet.
+  const getProjectMeetingCommittees = useCallback((project) => {
+    const deferredKeys = new Set(
+      getDeferredPerimeters(project, { teams, validationCommitteeConfig }).map((perimeter) => perimeter.key)
+    );
+    return getSolicitablePerimeters(project, { teams, validationCommitteeConfig })
+      .filter((perimeter) => perimeter.type === PERIMETER_TYPE_COMMITTEE && !deferredKeys.has(perimeter.key))
+      .map((perimeter) => perimeter.committee)
+      .filter((committee) => committee?.id);
+  }, [teams, validationCommitteeConfig]);
+
+  const isMemberOfCommittee = useCallback((committee, email) => Boolean(email)
+    && listCommitteeParticipants(committee).some((participant) => participant.email === email), []);
+
+  // « Réunion demandée » (meetingRequests.js). L'expert (contact d'une équipe ou membre d'un
+  // comité) qui la demande bascule lui-même dans l'état ; les experts des autres équipes du
+  // projet — sauf celles validées automatiquement, où personne n'écrira jamais, et celles que la
+  // consultation par vagues n'a pas encore sollicitées — et les membres des comités déclenchés
+  // reçoivent un mail avec deux boutons de réponse. Le porteur est prévenu à l'ouverture de la
+  // demande, une seule fois.
+  const handleRequestMeeting = useCallback(({ teamId = '', committeeId = '' } = {}) => {
+    const project = projectsRef.current.find((entry) => entry?.id === activeProjectId);
+    if (!project || project.status !== 'submitted' || isProjectTrashed(project) || isSimulatedSession) {
+      return null;
+    }
+    const projectTeams = getProjectExpertTeams(project);
+    const projectCommittees = getProjectMeetingCommittees(project);
+    const team = teamId ? projectTeams.find((entry) => entry.id === teamId) : null;
+    const committee = !team && committeeId ? projectCommittees.find((entry) => entry.id === committeeId) : null;
+    const isAllowed = team
+      ? isContactOfTeam(team, currentUserEmail) || isCurrentUserAdmin
+      : Boolean(committee) && (isMemberOfCommittee(committee, currentUserEmail) || isCurrentUserAdmin);
+    if (!isAllowed) {
+      return null;
+    }
+    const requesterPerimeterName = team
+      ? resolveLocalizedText(team.name, DEFAULT_LANGUAGE)
+      : committee.name;
+
+    const projectAnswers = project.answers || {};
+    const wasOpen = isMeetingRequestOpen(projectAnswers);
+    const alreadyNotified = new Set(wasOpen ? getMeetingRequest(projectAnswers)?.notified || [] : []);
+    const deferredKeys = new Set(
+      getDeferredPerimeters(project, { teams, validationCommitteeConfig }).map((perimeter) => perimeter.key)
+    );
+    const teamEntries = projectAnswers[COMPLIANCE_COMMENTS_KEY]?.teams || {};
+    const ownerSide = new Set(normalizeRecipientList([
+      project.ownerEmail,
+      ...(Array.isArray(project.sharedWith) ? project.sharedWith : [])
+    ]));
+    // Une personne n'est informée qu'une fois, au titre du premier périmètre trouvé (ses équipes
+    // d'abord) : un expert d'une équipe qui siège aussi au comité ne reçoit pas deux mails.
+    const assigned = new Set([currentUserEmail, ...alreadyNotified, ...ownerSide]);
+    const takeNew = (emails) => normalizeRecipientList(emails).filter((email) => {
+      if (assigned.has(email)) {
+        return false;
+      }
+      assigned.add(email);
+      return true;
+    });
+    const teamRecipients = projectTeams
+      .filter((other) => other.id !== team?.id
+        && !isTeamAutoValidated(project.analysis, other.id)
+        && !deferredKeys.has(buildPerimeterKey(PERIMETER_TYPE_TEAM, other.id)))
+      .map((other) => ({
+        perimeter: { teamId: other.id },
+        name: resolveLocalizedText(other.name, DEFAULT_LANGUAGE),
+        focus: { kind: FOCUS_KIND_TEAM, id: other.id },
+        emails: takeNew(resolveClaimAwareRecipients(
+          other,
+          projectAnswers,
+          getPerimeterClaim(teamEntries[other.id]),
+          { profiles: userProfilesByEmail }
+        ))
+      }));
+    const committeeRecipients = projectCommittees
+      .map((other) => ({
+        perimeter: { committeeId: other.id },
+        name: other.name,
+        focus: { kind: FOCUS_KIND_COMMITTEE, id: other.id },
+        emails: takeNew(listCommitteeParticipants(other).map((participant) => participant.email))
+      }));
+    const recipientsByPerimeter = [...teamRecipients, ...committeeRecipients]
+      .filter((entry) => entry.emails.length > 0);
+
+    const nextAnswers = withMeetingRequested(projectAnswers, {
+      by: currentUserEmail,
+      teamId: team?.id || '',
+      committeeId: committee?.id || '',
+      notified: recipientsByPerimeter.flatMap((entry) => entry.emails)
+    });
+    const updatedProject = applyProjectAnswersPatch(project.id, { [MEETING_REQUESTS_KEY]: nextAnswers[MEETING_REQUESTS_KEY] });
+    if (!updatedProject) {
+      return null;
+    }
+
+    recipientsByPerimeter.forEach(({ perimeter, name, focus, emails }) => {
+      const perimeterParams = perimeter.teamId
+        ? { [MEETING_TEAM_PARAM]: perimeter.teamId }
+        : { [MEETING_COMMITTEE_PARAM]: perimeter.committeeId };
+      notify({
+        type: NOTIFICATION_TYPES.MEETING_REQUESTED_TEAM,
+        project: updatedProject,
+        to: emails,
+        teamNames: [name].filter(Boolean),
+        view: 'synthesis',
+        focus,
+        actions: [
+          {
+            label: 'I want to be invited',
+            urlParams: { [MEETING_RESPONSE_PARAM]: MEETING_ANSWER_YES, ...perimeterParams }
+          },
+          {
+            label: 'I do not need to attend a meeting on this project',
+            tone: 'secondary',
+            urlParams: { [MEETING_RESPONSE_PARAM]: MEETING_ANSWER_NO, ...perimeterParams }
+          }
+        ]
+      });
+    });
+    if (!wasOpen) {
+      notifyOwnerAndCoOwners(updatedProject, NOTIFICATION_TYPES.MEETING_REQUESTED_OWNER, {
+        view: 'synthesis',
+        teamNames: [requesterPerimeterName].filter(Boolean)
+      });
+    }
+    return nextAnswers;
+  }, [
+    activeProjectId,
+    applyProjectAnswersPatch,
+    currentUserEmail,
+    getProjectExpertTeams,
+    getProjectMeetingCommittees,
+    isContactOfTeam,
+    isCurrentUserAdmin,
+    isMemberOfCommittee,
+    isSimulatedSession,
+    notify,
+    notifyOwnerAndCoOwners,
+    teams,
+    userProfilesByEmail,
+    validationCommitteeConfig
+  ]);
+
+  // Réponse d'un expert à une demande de réunion, depuis la synthèse ou d'un clic dans le mail.
+  // Renvoie la raison d'un refus pour que l'arrivée par lien puisse l'expliquer.
+  const handleRespondToMeeting = useCallback((projectId, answer, { teamId = '', committeeId = '' } = {}) => {
+    const project = projectsRef.current.find((entry) => entry?.id === projectId);
+    if (!project || isProjectTrashed(project) || project.status !== 'submitted') {
+      return { ok: false, reason: 'unavailable' };
+    }
+    if (isSimulatedSession) {
+      return { ok: false, reason: 'simulation' };
+    }
+    // Le périmètre du lien d'abord (celui au titre duquel la personne a été informée), sinon
+    // n'importe lequel des siens : une équipe, puis un comité.
+    const myTeams = getProjectExpertTeams(project).filter((entry) => isContactOfTeam(entry, currentUserEmail));
+    const myCommittees = getProjectMeetingCommittees(project)
+      .filter((entry) => isMemberOfCommittee(entry, currentUserEmail));
+    const linkedTeam = teamId ? myTeams.find((entry) => entry.id === teamId) : null;
+    const linkedCommittee = committeeId ? myCommittees.find((entry) => entry.id === committeeId) : null;
+    const perimeter = linkedTeam
+      ? { teamId: linkedTeam.id }
+      : linkedCommittee
+        ? { committeeId: linkedCommittee.id }
+        : myTeams[0]
+          ? { teamId: myTeams[0].id }
+          : myCommittees[0]
+            ? { committeeId: myCommittees[0].id }
+            : null;
+    if (!perimeter) {
+      return { ok: false, reason: 'notExpert' };
+    }
+    if (!isMeetingRequestOpen(project.answers)) {
+      return { ok: false, reason: 'closed' };
+    }
+    const nextAnswers = withMeetingResponse(project.answers, { email: currentUserEmail, answer, ...perimeter });
+    applyProjectAnswersPatch(project.id, { [MEETING_REQUESTS_KEY]: nextAnswers[MEETING_REQUESTS_KEY] });
+    return { ok: true };
+  }, [
+    applyProjectAnswersPatch,
+    currentUserEmail,
+    getProjectExpertTeams,
+    getProjectMeetingCommittees,
+    isContactOfTeam,
+    isMemberOfCommittee,
+    isSimulatedSession
+  ]);
+
+  // « Organiser une réunion avec les Experts Internes » : un fichier .ics que le porteur ouvre
+  // dans Outlook (obligatoires : ceux qui ont demandé la réunion ; facultatifs : les experts
+  // informés qui n'ont pas répondu). La demande est close dès que le fichier est produit ; le
+  // porteur peut le télécharger à nouveau tant que la réunion n'a pas eu lieu.
+  const handleOrganizeMeeting = useCallback(({ scheduledAt, durationMinutes } = {}) => {
+    const project = projectsRef.current.find((entry) => entry?.id === activeProjectId);
+    if (!project || !canManageProject(project) || !getMeetingRequest(project.answers)) {
+      return false;
+    }
+    const start = new Date(scheduledAt);
+    if (Number.isNaN(start.getTime())) {
+      return false;
+    }
+    const ownerEmails = normalizeRecipientList([project.ownerEmail, ...(Array.isArray(project.sharedWith) ? project.sharedWith : [])]);
+    const attendees = buildMeetingAttendees(project.answers, { exclude: [currentUserEmail] });
+    const projectUrl = buildProjectUrl(project.id, 'synthesis');
+    const projectName = project.projectName || t('synthesisReport.meeting.untitledProject');
+    const subject = t('synthesisReport.meeting.ics.subject', { project: projectName });
+    const description = t('synthesisReport.meeting.ics.description', { project: projectName, url: projectUrl });
+    const ics = buildMeetingIcs({
+      uid: `meeting-${project.id}-${getMeetingRequest(project.answers)?.requestedAt || Date.now()}@project-navigator`,
+      organizerEmail: currentUserEmail,
+      organizerName: currentUserDisplayName,
+      required: [...attendees.required, ...ownerEmails.filter((email) => email !== currentUserEmail)],
+      optional: attendees.optional,
+      subject,
+      description,
+      htmlDescription: `<p>${escapeHtml(t('synthesisReport.meeting.ics.htmlIntro', { project: projectName }))}</p>`
+        + (projectUrl ? `<p><a href="${escapeHtml(projectUrl)}">${escapeHtml(t('synthesisReport.meeting.ics.projectLink'))}</a></p>` : ''),
+      url: projectUrl,
+      start,
+      durationMinutes
+    });
+    if (!ics || typeof document === 'undefined') {
+      return false;
+    }
+    try {
+      const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = href;
+      link.download = 'reunion-experts.ics';
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch (error) {
+      console.warn('[Réunion] Invitation impossible à produire :', error);
+      return false;
+    }
+    if (typeof window !== 'undefined') {
+      window.__cnLastMeetingInvitation = ics;
+    }
+    if (isMeetingRequestOpen(project.answers) && !isSimulatedSession) {
+      const nextAnswers = withMeetingOrganized(project.answers, {
+        by: currentUserEmail,
+        scheduledAt: start.toISOString(),
+        durationMinutes
+      });
+      applyProjectAnswersPatch(project.id, { [MEETING_REQUESTS_KEY]: nextAnswers[MEETING_REQUESTS_KEY] });
+    }
+    return true;
+  }, [
+    activeProjectId,
+    applyProjectAnswersPatch,
+    buildProjectUrl,
+    canManageProject,
+    currentUserDisplayName,
+    currentUserEmail,
+    isSimulatedSession,
+    t
+  ]);
+
+  // Tous les experts du projet : les équipes sollicitées (pas celles validées automatiquement ni
+  // celles qu'une consultation par vagues n'a pas encore sollicitées), avec leur routage par
+  // membre et leurs absences, plus les membres des comités déclenchés. Le porteur et ses
+  // co-porteurs n'en font pas partie.
+  const notifyProjectExperts = useCallback((project, type, options = {}) => {
+    if (!project) {
+      return [];
+    }
+    const deferredKeys = new Set(
+      getDeferredPerimeters(project, { teams, validationCommitteeConfig }).map((perimeter) => perimeter.key)
+    );
+    const perimeters = getSolicitablePerimeters(project, { teams, validationCommitteeConfig })
+      .filter((perimeter) => !deferredKeys.has(perimeter.key));
+    const recipients = perimeters.flatMap((perimeter) => (perimeter.type === PERIMETER_TYPE_TEAM
+      ? resolveTeamMailRecipients(perimeter.team, project.answers || {})
+      : (Array.isArray(perimeter.committee?.emails) ? perimeter.committee.emails : [])));
+    const ownerSide = new Set(normalizeRecipientList([
+      project.ownerEmail,
+      ...(Array.isArray(project.sharedWith) ? project.sharedWith : [])
+    ]));
+    const to = normalizeRecipientList(recipients).filter((email) => !ownerSide.has(email));
+    if (to.length === 0) {
+      return [];
+    }
+    return notify({
+      type,
+      project,
+      to,
+      view: 'synthesis',
+      teamNames: perimeters.map((perimeter) => (perimeter.type === PERIMETER_TYPE_TEAM
+        ? resolveLocalizedText(perimeter.team?.name, DEFAULT_LANGUAGE)
+        : perimeter.committee?.name)).filter(Boolean),
+      ...options
+    });
+  }, [notify, resolveTeamMailRecipients, teams, validationCommitteeConfig]);
+
+  // Standby / annulation déclarés par le porteur (projectHold.js), à tout moment après l'envoi.
+  // Tous les experts du projet sont prévenus ; une annulation libère aussi les passages en comité
+  // à venir, comme une mise à la corbeille.
+  const handleSetProjectHold = useCallback(async (projectId, state, note = '') => {
+    const project = projectsRef.current.find((entry) => entry?.id === projectId);
+    if (!project || project.status !== 'submitted' || isProjectTrashed(project)
+      || !canManageProject(project) || isSimulatedSession
+      || (state !== PROJECT_HOLD_STANDBY && state !== PROJECT_HOLD_CANCELLED)) {
+      return false;
+    }
+    const nextAnswers = withProjectHold(project.answers, { state, by: currentUserEmail, note });
+    const updatedProject = applyProjectAnswersPatch(project.id, { [PROJECT_HOLD_KEY]: nextAnswers[PROJECT_HOLD_KEY] });
+    if (!updatedProject) {
+      return false;
+    }
+    notifyProjectExperts(updatedProject, state === PROJECT_HOLD_CANCELLED
+      ? NOTIFICATION_TYPES.PROJECT_CANCELLED_BY_OWNER_TEAM
+      : NOTIFICATION_TYPES.PROJECT_ON_HOLD_TEAM, { excerpt: note });
+    if (state === PROJECT_HOLD_CANCELLED) {
+      await releaseProjectCommitteePassages(project.id);
+    }
+    return true;
+  }, [
+    applyProjectAnswersPatch,
+    canManageProject,
+    currentUserEmail,
+    isSimulatedSession,
+    notifyProjectExperts,
+    releaseProjectCommitteePassages
+  ]);
+
+  // Réactiver un projet en standby, annulé, ou considéré comme abandonné faute de réponse à la
+  // relance : la réactivation vaut aussi confirmation d'activité. Les experts sont prévenus
+  // seulement si le projet était sorti de leur circuit.
+  const handleResumeProject = useCallback((projectId) => {
+    const project = projectsRef.current.find((entry) => entry?.id === projectId);
+    if (!project || project.status !== 'submitted' || isProjectTrashed(project)
+      || !canManageProject(project) || isSimulatedSession) {
+      return false;
+    }
+    const wasOutOfCircuit = getProjectLifecycleState(project) !== PROJECT_LIFECYCLE_ACTIVE;
+    const resumed = withProjectResumed(project.answers, { by: currentUserEmail });
+    const confirmed = withActivityConfirmed(resumed, { by: currentUserEmail });
+    const patch = { [ACTIVITY_CHECK_KEY]: confirmed[ACTIVITY_CHECK_KEY] };
+    if (resumed[PROJECT_HOLD_KEY] !== undefined) {
+      patch[PROJECT_HOLD_KEY] = resumed[PROJECT_HOLD_KEY];
+    }
+    const updatedProject = applyProjectAnswersPatch(project.id, patch);
+    if (updatedProject && wasOutOfCircuit) {
+      notifyProjectExperts(updatedProject, NOTIFICATION_TYPES.PROJECT_RESUMED_TEAM);
+    }
+    return Boolean(updatedProject);
+  }, [applyProjectAnswersPatch, canManageProject, currentUserEmail, isSimulatedSession, notifyProjectExperts]);
+
+  // « Mon projet est toujours en cours » : depuis le mail de relance ou depuis l'application.
+  const handleConfirmProjectActivity = useCallback((projectId) => {
+    const project = projectsRef.current.find((entry) => entry?.id === projectId);
+    if (!project || project.status !== 'submitted' || isProjectTrashed(project)) {
+      return { ok: false, reason: 'unavailable' };
+    }
+    if (isSimulatedSession) {
+      return { ok: false, reason: 'simulation' };
+    }
+    if (!canManageProject(project)) {
+      return { ok: false, reason: 'notOwner' };
+    }
+    if (isProjectOnHold(project)) {
+      return { ok: false, reason: 'onHold' };
+    }
+    return handleResumeProject(projectId) ? { ok: true } : { ok: false, reason: 'unavailable' };
+  }, [canManageProject, handleResumeProject, isSimulatedSession]);
+
+  // Relance d'inactivité (projectHold.js). En mode SharePoint, c'est un flux Power Automate
+  // planifié qui l'envoie (CN_ProjectActivity, projectActivitySync.js) : l'application ne fait
+  // que tenir la liste à jour et recopier dans le projet la date de relance écrite par le flux.
+  // Hors SharePoint — ou tant que la liste ne peut pas être lue —, la passe tourne dans la
+  // session de quiconque ouvre l'application et touche au projet : porteur, co-porteur, expert
+  // d'une équipe du projet, puisque le porteur inactif est justement celui qui ne l'ouvre pas.
+  // Pas un administrateur à ce seul titre : sa session écrirait dans tous les projets à la fois.
+  // La date de relance, écrite avant l'envoi, rend la passe idempotente.
+  const activityReminderActions = useMemo(() => [
+    {
+      label: 'My project is still in progress',
+      urlParams: { [PROJECT_ACTIVITY_PARAM]: PROJECT_ACTIVITY_CONFIRM }
+    },
+    { label: 'Put it on standby or cancel it', tone: 'secondary' }
+  ], []);
+  const isActivityReminderSessionReady = isHydrated && !isSimulatedSession && !isOnboardingActive
+    && Boolean(currentUserEmail)
+    && ['local-only', 'synced', 'partial'].includes(sharePointSync.state);
+  const isProjectActivityConcerned = useCallback((project) => canManageProject(project)
+    || getProjectExpertTeams(project).some((team) => isContactOfTeam(team, currentUserEmail)),
+  [canManageProject, currentUserEmail, getProjectExpertTeams, isContactOfTeam]);
+  const isProjectValidatedForActivity = useCallback(
+    (project) => computeProjectValidationStatus(project, { teams, validationCommitteeConfig }).status === 'validated',
+    [teams, validationCommitteeConfig]
+  );
+
+  const activityReminderSentRef = useRef(new Set());
+  useEffect(() => {
+    if (!isActivityReminderSessionReady || projectActivityRecords !== null) {
+      return;
+    }
+    const now = Date.now();
+    liveProjects.forEach((project) => {
+      if (!project?.id || activityReminderSentRef.current.has(project.id) || !isProjectActivityConcerned(project)) {
+        return;
+      }
+      if (!isActivityReminderDue(project, { now, isValidated: isProjectValidatedForActivity(project) })) {
+        return;
+      }
+      activityReminderSentRef.current.add(project.id);
+      const nextAnswers = withActivityReminderSent(project.answers, { at: new Date(now).toISOString() });
+      const updatedProject = applyProjectAnswersPatch(project.id, { [ACTIVITY_CHECK_KEY]: nextAnswers[ACTIVITY_CHECK_KEY] });
+      if (!updatedProject) {
+        return;
+      }
+      notifyOwnerAndCoOwners(updatedProject, NOTIFICATION_TYPES.PROJECT_ACTIVITY_CHECK_OWNER, {
+        view: 'synthesis',
+        includeActor: true,
+        actions: activityReminderActions
+      });
+    });
+  }, [
+    activityReminderActions,
+    applyProjectAnswersPatch,
+    isActivityReminderSessionReady,
+    isProjectActivityConcerned,
+    isProjectValidatedForActivity,
+    liveProjects,
+    notifyOwnerAndCoOwners,
+    projectActivityRecords
+  ]);
+
+  // Le mail que le flux déposera tel quel dans CN_NotificationsQueue : préparé ici, parce que
+  // seule l'application sait le rédiger. Sans date ni auteur, puisqu'il part plus tard.
+  const buildActivityReminderMail = useCallback((project) => {
+    const recipients = buildOwnerNotificationRecipients(project);
+    const view = 'synthesis';
+    const notification = buildNotification({
+      type: NOTIFICATION_TYPES.PROJECT_ACTIVITY_CHECK_OWNER,
+      projectName: project.projectName,
+      projectId: project.id,
+      actorName: 'Project Navigator',
+      actorEmail: '',
+      ownerEmail: project.ownerEmail,
+      appUrl: buildNotificationUrl(project.id, view),
+      occurredAt: '',
+      actions: activityReminderActions.map((action) => ({
+        label: action.label,
+        tone: action.tone || 'primary',
+        url: buildNotificationUrl(project.id, view, undefined, action.urlParams || {})
+      }))
+    });
+    return { ...recipients, subject: notification.subject, body: notification.body, notificationType: notification.actionType };
+  }, [activityReminderActions, buildNotificationUrl, buildOwnerNotificationRecipients]);
+
+  // Synchronisation de CN_ProjectActivity : seules les lignes qui ont changé sont écrites, et
+  // seulement par une session concernée par le projet (pas un administrateur à ce seul titre).
+  useEffect(() => {
+    const queue = projectActivityQueueRef.current;
+    if (!queue || !isActivityReminderSessionReady || projectActivityRecords === null) {
+      return;
+    }
+    const rows = projects
+      .filter((project) => project?.id && project.status === 'submitted' && !project.isDemo)
+      .filter((project) => isProjectActivityConcerned(project))
+      .map((project) => {
+        const isTracked = isEligibleForActivityCheck(project, {
+          isTrashed: isProjectTrashed(project),
+          isValidated: isProjectValidatedForActivity(project)
+        });
+        const recipients = buildOwnerNotificationRecipients(project);
+        return { project, isTracked, recipients };
+      });
+    const candidates = rows.map(({ project, isTracked, recipients }) => buildProjectActivityRow({
+      project,
+      isTracked,
+      to: recipients.to,
+      cc: recipients.cc
+    }));
+    const changedIds = new Set(selectProjectActivityRowsToSync(candidates, projectActivityRecords).map((row) => row.projectId));
+    rows
+      .filter(({ project }) => changedIds.has(project.id))
+      .forEach(({ project, isTracked }) => {
+        const mail = buildActivityReminderMail(project);
+        queue.enqueue(buildProjectActivityRow({ project, isTracked, ...mail }));
+      });
+  }, [
+    buildActivityReminderMail,
+    buildOwnerNotificationRecipients,
+    isActivityReminderSessionReady,
+    isProjectActivityConcerned,
+    isProjectValidatedForActivity,
+    projectActivityRecords,
+    projects
+  ]);
+
+  // La relance envoyée par le flux est recopiée dans le marqueur du projet : c'est lui que
+  // lisent l'abandon à J+15, les badges et l'onglet « Abandonnés / en standby ».
+  const adoptedActivityReminderRef = useRef(new Map());
+  useEffect(() => {
+    if (!isActivityReminderSessionReady || !projectActivityRecords) {
+      return;
+    }
+    liveProjects.forEach((project) => {
+      const at = getReminderSentAtToAdopt(project, projectActivityRecords[project?.id]);
+      if (!at || adoptedActivityReminderRef.current.get(project.id) === at || !isProjectActivityConcerned(project)) {
+        return;
+      }
+      adoptedActivityReminderRef.current.set(project.id, at);
+      const nextAnswers = withActivityReminderSent(project.answers, { at });
+      applyProjectAnswersPatch(project.id, { [ACTIVITY_CHECK_KEY]: nextAnswers[ACTIVITY_CHECK_KEY] });
+    });
+  }, [applyProjectAnswersPatch, isActivityReminderSessionReady, isProjectActivityConcerned, liveProjects, projectActivityRecords]);
+
   // Supprimer un projet le met à la corbeille (voir `projectTrash.js`) : la ligne reste, marquée,
   // et sort de toutes les listes et files compliance. Un projet encore `submitted` garde son
   // statut, pour qu'une restauration le remette exactement où il était.
@@ -7583,6 +8232,35 @@ const updateProjectFilters = useCallback((updater) => {
       return;
     }
 
+    // Réponse donnée d'un clic dans un mail : enregistrée d'abord, puis le projet s'ouvre au tour
+    // suivant de cet effet, avec la réponse déjà dans ses données (l'ouvrir tout de suite
+    // chargerait l'état d'avant, que la synchronisation réécrirait par-dessus).
+    const pendingEmailAction = pendingEmailActionRef.current;
+    if (pendingEmailAction) {
+      pendingEmailActionRef.current = null;
+      let result = { ok: false, reason: 'unavailable' };
+      if (pendingEmailAction.kind === EMAIL_ACTION_MEETING) {
+        result = handleRespondToMeeting(matchingProject.id, pendingEmailAction.answer, {
+          teamId: pendingEmailAction.teamId,
+          committeeId: pendingEmailAction.committeeId
+        });
+        setAppNotice(result.ok
+          ? t(pendingEmailAction.answer === MEETING_ANSWER_YES
+            ? 'synthesisReport.meeting.notices.answeredYes'
+            : 'synthesisReport.meeting.notices.answeredNo')
+          : t(`synthesisReport.meeting.notices.${result.reason}`));
+      } else if (pendingEmailAction.kind === EMAIL_ACTION_ACTIVITY) {
+        result = handleConfirmProjectActivity(matchingProject.id);
+        setAppNotice(t(result.ok ? 'projectHold.notices.activityConfirmed' : `projectHold.notices.${result.reason}`));
+      }
+      if (result.ok) {
+        pendingShowcaseProjectIdRef.current = pendingProjectId;
+        pendingProjectViewRef.current = pendingView || 'synthesis';
+        pendingNotificationFocusRef.current = pendingFocus;
+        return;
+      }
+    }
+
     if (pendingView === 'synthesis' || (pendingView === 'questionnaire' && isAdminConsole)) {
       discardPendingSharedShowcase();
       handleOpenProject(pendingProjectId, {
@@ -7597,7 +8275,19 @@ const updateProjectFilters = useCallback((updater) => {
         setPendingShowcaseNoteFocus({ noteId: pendingFocus.id, replyId: pendingFocus.message || '' });
       }
     }
-  }, [currentUserEmail, handleOpenProject, isAdminConsole, isHydrated, openProjectShowcase, projects, sharePointSync.state, trashResponseOptions]);
+  }, [
+    currentUserEmail,
+    handleConfirmProjectActivity,
+    handleOpenProject,
+    handleRespondToMeeting,
+    isAdminConsole,
+    isHydrated,
+    openProjectShowcase,
+    projects,
+    sharePointSync.state,
+    t,
+    trashResponseOptions
+  ]);
 
   const handleOpenProjectInNewTab = useCallback((projectId, view) => {
     const baseUrl = buildProjectUrl(projectId, view);
@@ -7681,7 +8371,7 @@ const updateProjectFilters = useCallback((updater) => {
   const committeeTriggeredProjectsById = useMemo(() => {
     const byCommittee = {};
     liveProjects.forEach((project) => {
-      if (!project?.id || project.status === 'cancelled') {
+      if (!project?.id || project.status === 'cancelled' || isProjectOutOfCircuit(project)) {
         return;
       }
       getProjectCompliancePerimeters(project, { teams, validationCommitteeConfig })
@@ -10366,6 +11056,16 @@ const updateProjectFilters = useCallback((updater) => {
               onReintegrateInCommittee={activeProjectId && !isSimulatedSession ? handleReintegrateActiveProjectInCommittee : undefined}
               onRequestCommittee={activeProjectId && !isSimulatedSession && !isExpertTourActive ? handleRequestCommittee : undefined}
               onWithdrawCommitteeRequest={activeProjectId && !isSimulatedSession && !isExpertTourActive ? handleWithdrawCommitteeRequest : undefined}
+              onRequestMeeting={activeProjectId && !isSimulatedSession && !isExpertTourActive && !isOnboardingActive ? handleRequestMeeting : undefined}
+              onRespondToMeeting={activeProjectId && !isSimulatedSession && !isExpertTourActive && !isOnboardingActive
+                ? (answer, perimeter) => handleRespondToMeeting(activeProjectId, answer, perimeter)
+                : undefined}
+              onOrganizeMeeting={activeProjectId && !isExpertTourActive && !isOnboardingActive ? handleOrganizeMeeting : undefined}
+              onSetProjectHold={activeProjectId && !isSimulatedSession && !isExpertTourActive && !isOnboardingActive
+                ? (state, note) => handleSetProjectHold(activeProjectId, state, note)
+                : undefined}
+              onResumeProject={activeProjectId && !isSimulatedSession ? () => handleResumeProject(activeProjectId) : undefined}
+              onConfirmProjectActivity={activeProjectId && !isSimulatedSession ? () => handleConfirmProjectActivity(activeProjectId) : undefined}
               committeeSessions={isOnboardingActive ? [] : committeeSessions}
               committeeInvitationRecords={committeeInvitationRecords}
               canBookCommitteeSessions={Boolean(activeProject) && canManageProject(activeProject) && !isOnboardingActive}

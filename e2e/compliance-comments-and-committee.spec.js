@@ -22,7 +22,7 @@ test.describe('Commentaires experts, réponses et validation par équipe', () =>
     await goToProjectsHome(page);
     await openTriggeredProjectAndExpandTeam(page, 'Contrôle pub');
 
-    await page.getByRole('button', { name: /Modifier le commentaire/ }).first().click();
+    await page.getByRole('button', { name: /Donner votre avis|Modifier l’avis/ }).first().click();
     // Cibler le select par son id (`compliance-status-<teamId>`) et non par `select` tout court :
     // le combobox « ajouter une équipe aux enjeux » précède les cartes d'équipe dans le DOM et
     // serait le premier `select` de la page.
@@ -42,11 +42,11 @@ test.describe('Commentaires experts, réponses et validation par équipe', () =>
     await goToProjectsHome(page);
     await openTriggeredProjectAndExpandTeam(page, 'Contrôle pub');
 
-    await page.getByRole('button', { name: /Modifier le commentaire/ }).first().click();
+    await page.getByRole('button', { name: /Donner votre avis|Modifier l’avis/ }).first().click();
     await page.locator('select[id^="compliance-status-"]').first().selectOption('validated_with_conditions');
     await page.locator('[id^="compliance-comment-"][contenteditable="true"]').first().click();
     await page.keyboard.type('Merci de préciser le budget détaillé avant validation.');
-    await page.getByRole('button', { name: 'Enregistrer le commentaire' }).click();
+    await page.getByRole('button', { name: 'Enregistrer l’avis' }).click();
 
     await expect(page.getByRole('button', { name: /Contrôle pub/ }).first()).toContainText('Validé sous conditions');
 
@@ -76,11 +76,11 @@ test.describe('Commentaires experts, réponses et validation par équipe', () =>
     await expect(page.getByRole('button', { name: /À prendre \(1\)/ })).toBeVisible();
 
     await openTriggeredProjectAndExpandTeam(page, 'Contrôle pub');
-    await page.getByRole('button', { name: /Modifier le commentaire/ }).first().click();
+    await page.getByRole('button', { name: /Donner votre avis|Modifier l’avis/ }).first().click();
     await page.locator('select[id^="compliance-status-"]').first().selectOption('validated');
     await page.locator('[id^="compliance-comment-"][contenteditable="true"]').first().click();
     await page.keyboard.type('RAS, validé.');
-    await page.getByRole('button', { name: 'Enregistrer le commentaire' }).click();
+    await page.getByRole('button', { name: 'Enregistrer l’avis' }).click();
     // Là où l'expert vient de cliquer, on lui dit que le projet change de file : il ne doit pas le
     // découvrir en revenant sur l'accueil.
     await expect(page.getByText(/dernier périmètre ouvert : le projet passe dans « Traités »/)).toBeVisible();

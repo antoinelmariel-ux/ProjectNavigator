@@ -322,6 +322,12 @@ export default {
     sectionTitle: 'Ausschuss anfragen',
     title: 'Ausschüsse, die Sie anfragen können',
     requestButton: 'Ausschuss {{name}} anfragen',
+    participantsLabel: '[[count|Teilnehmender Experte|Teilnehmende Experten]]:',
+    noParticipants: 'noch kein Mitglied eingetragen.',
+    roles: {
+      president: 'Vorsitz',
+      vicePresident: 'stellv. Vorsitz'
+    },
     withdrawButton: 'Anfrage zurückziehen',
     withdrawConfirm: {
       title: 'Anfrage für den Ausschuss {{name}} zurückziehen?',

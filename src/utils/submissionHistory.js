@@ -17,7 +17,10 @@ const KEYS_EXCLUDED_FROM_SNAPSHOT = new Set([
   '__compliance_manual_teams__',
   '__submission_kind__',
   '__staged_consultation__',
-  '__committee_requests__'
+  '__committee_requests__',
+  '__meeting_requests__',
+  '__project_hold__',
+  '__activity_check__'
 ]);
 
 const toPositiveInteger = (value) => (Number.isInteger(value) && value > 0 ? value : 0);
