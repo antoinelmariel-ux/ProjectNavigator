@@ -18,7 +18,8 @@ export const sharepointConfig = {
     sampleProjects: 'CN_SampleProjects',
     faq: 'CN_Faq',
     committeeSessions: 'CN_CommitteeSessions',
-    committeeInvitations: 'CN_CommitteeInvitations'
+    committeeInvitations: 'CN_CommitteeInvitations',
+    projectActivity: 'CN_ProjectActivity'
   },
   libraries: {
     app: 'CN-App',

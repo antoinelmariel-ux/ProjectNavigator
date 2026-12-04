@@ -1069,7 +1069,16 @@ committee passages, like the trash.
   requests, manual teams, staged consultation, meeting requests, hold and activity check, plus
   `submittedAt`; any key containing `reminder` is ignored). `lastUpdated` moves on every autosave,
   including the one that stores the reminder date.
-- The reminder pass runs in the session of the owner, a co-owner or a contact of one of the project's
+- **In SharePoint mode a scheduled Power Automate flow sends the reminder** (PREPARATION doc,
+  étape 5 quinquies): the app keeps `CN_ProjectActivity` up to date (one row per sent project:
+  `IsTracked`, `LastActivityAt`, recipients and the ready-made mail — `projectActivitySync.js`,
+  `projectActivityProvider.js`, `projectActivityQueueRef`, rewritten only when the fingerprint,
+  which leaves the body out and compares dates to the second, changes), the flow drops the mail
+  into `CN_NotificationsQueue` and writes `ReminderSentAt`, and the app copies that date into
+  `__activity_check__` (`getReminderSentAtToAdopt`) so every derivation stays unchanged. While the
+  list cannot be read (`projectActivityRecords === null`: not created yet, or local mode) the
+  in-app pass below sends it instead.
+- The in-app pass (and the list sync) runs in the session of the owner, a co-owner or a contact of one of the project's
   teams — **not an admin as such**, whose session would write into every project at once (that broke
   `compliance-bench.spec.js` on the mock projects). `reminderSentAt` makes it idempotent.
 - **Out of the circuit** (`isProjectOutOfCircuit`: standby, cancelled or abandoned) = out of the expert

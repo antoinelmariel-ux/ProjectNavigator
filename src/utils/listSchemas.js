@@ -281,6 +281,29 @@ export const LIST_SCHEMAS = {
     numbers: ['Revision', 'ProcessedRevision'],
     booleans: []
   },
+  // Relance d'inactivité (projectActivitySync.js) : une ligne par projet envoyé. L'application
+  // écrit tout sauf `ReminderSentAt`, que seul le flux planifié écrit après avoir déposé la
+  // relance dans CN_NotificationsQueue.
+  projectActivity: {
+    keyField: 'ProjectId',
+    columns: [
+      'Title',
+      'ProjectId',
+      'IsTracked',
+      'LastActivityAt',
+      'ToEmails',
+      'CcEmails',
+      'Subject',
+      'Body',
+      'NotificationType',
+      'ReminderSentAt',
+      'UpdatedByEmail',
+      'UpdatedAt'
+    ],
+    json: {},
+    numbers: [],
+    booleans: ['IsTracked']
+  },
   // Une ligne par règle : la structure (conditions imbriquées, questions par équipe, risques
   // i18n) est trop profonde pour un mapping colonne par colonne, donc l'objet entier voyage
   // dans PayloadJson — RuleId/Title n'existent que pour l'indexation et la lecture dans SharePoint.

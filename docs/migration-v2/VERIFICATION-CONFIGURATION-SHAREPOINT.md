@@ -106,6 +106,7 @@ script (nécessaire au-delà de 5 000 éléments).
 | `CN_Faq` | FaqId📌, QuestionJson (texte long), AnswerJson (texte long), CategoryJson (texte long), IsPublished (oui/non, défaut oui), SortOrder (nombre), RowVersion (nombre), CreatedByEmail, UpdatedByEmail, UpdatedAt (date) |
 | `CN_CommitteeSessions` | SessionId📌, CommitteeId📌, StartAt, DurationMinutes (nombre), Location (texte long), Status, AgendaJson (texte long), AttendanceJson (texte long), PlanningReminderSentAt, OutlookEventId, RowVersion (nombre), CreatedByEmail, UpdatedByEmail, UpdatedAt (date) |
 | `CN_CommitteeInvitations` | InvitationId📌, SessionId, PassageId, ProjectId, CommitteeId, Kind, Status, Subject, BodyHtml (texte long, texte brut), StartAt, EndAt, Location (texte long), Attendees (texte long), Revision (nombre), ProcessedRevision (nombre), OutlookEventId, OnlineMeetingUrl (texte long), SyncState, ErrorMessage (texte long), ProcessedAt, UpdatedByEmail, UpdatedAt (date) |
+| `CN_ProjectActivity` | ProjectId📌, IsTracked (oui/non), LastActivityAt (date), ToEmails (texte long), CcEmails (texte long), Subject, Body (texte long, texte brut), NotificationType, ReminderSentAt (date), UpdatedByEmail, UpdatedAt (date) |
 
 (Les colonnes en **gras** sont celles corrigées le 29/08/2026, voir l'encart d'avertissement en
 haut de ce document. `AssigneeEmail`/`ClaimJson` sur `CN_ComplianceComments`,
@@ -469,6 +470,22 @@ existaient auparavant dans `CN-Config` — une ligne par règle/équipe plutôt 
         { name: 'SyncState', type: 'Text' },
         { name: 'ErrorMessage', type: 'Note' },
         { name: 'ProcessedAt', type: 'Text' },
+        { name: 'UpdatedByEmail', type: 'Text' },
+        { name: 'UpdatedAt', type: 'DateTime' }
+      ]
+    },
+    {
+      title: 'CN_ProjectActivity',
+      fields: [
+        { name: 'ProjectId', type: 'Text', indexed: true },
+        { name: 'IsTracked', type: 'Boolean' },
+        { name: 'LastActivityAt', type: 'DateTime' },
+        { name: 'ToEmails', type: 'Note' },
+        { name: 'CcEmails', type: 'Note' },
+        { name: 'Subject', type: 'Text' },
+        { name: 'Body', type: 'Note' },
+        { name: 'NotificationType', type: 'Text' },
+        { name: 'ReminderSentAt', type: 'DateTime' },
         { name: 'UpdatedByEmail', type: 'Text' },
         { name: 'UpdatedAt', type: 'DateTime' }
       ]

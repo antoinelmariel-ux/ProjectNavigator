@@ -181,6 +181,7 @@ import {
   PROJECT_LIFECYCLE_ACTIVE,
   getProjectLifecycleState,
   isActivityReminderDue,
+  isEligibleForActivityCheck,
   isProjectOnHold,
   isProjectOutOfCircuit,
   withActivityConfirmed,
@@ -273,6 +274,8 @@ import {
 } from './utils/committeeSessions.js';
 import { committeeSessionsProvider } from './utils/committeeSessionsProvider.js';
 import { committeeInvitationsProvider } from './utils/committeeInvitationsProvider.js';
+import { projectActivityProvider } from './utils/projectActivityProvider.js';
+import { buildProjectActivityRow, getReminderSentAtToAdopt, selectProjectActivityRowsToSync } from './utils/projectActivitySync.js';
 import { applyProjectMembers, computeSessionInvitations, selectInvitationsToSync } from './utils/committeeInvitations.js';
 import { describeCommitteeSessionForEmail } from './utils/committeeSessionEmails.js';
 import { useCommitteeSessionActions } from './hooks/useCommitteeSessionActions.js';
@@ -1129,6 +1132,10 @@ export const App = () => {
   const [areCommitteeInvitationsLoaded, setAreCommitteeInvitationsLoaded] = useState(false);
   const committeeInvitationRecordsRef = useRef(committeeInvitationRecords);
   committeeInvitationRecordsRef.current = committeeInvitationRecords;
+  // Relance d'inactivité en mode SharePoint (CN_ProjectActivity, projectActivitySync.js) : une
+  // ligne par projet, par id. `null` tant que la liste n'a pas été lue — ou si elle ne peut pas
+  // l'être (pas encore créée) : la relance reste alors faite par l'application, comme en local.
+  const [projectActivityRecords, setProjectActivityRecords] = useState(null);
   const [isBackOfficeUnlocked, setIsBackOfficeUnlocked] = useState(false);
   const [backOfficeAuthError, setBackOfficeAuthError] = useState(null);
   const [isBackOfficePromptOpen, setIsBackOfficePromptOpen] = useState(false);
@@ -1378,6 +1385,7 @@ export const App = () => {
   const rulesQueueRef = useRef(null);
   const sampleProjectsQueueRef = useRef(null);
   const committeeInvitationsQueueRef = useRef(null);
+  const projectActivityQueueRef = useRef(null);
   const teamsQueueRef = useRef(null);
   const committeesQueueRef = useRef(null);
   const faqQueueRef = useRef(null);
@@ -2385,7 +2393,8 @@ const updateProjectFilters = useCallback((updater) => {
           faqServerEntries,
           serverCommitteeSessions,
           serverCommitteeInvitations,
-          committeeEntries
+          committeeEntries,
+          serverProjectActivity
         ] =
           await Promise.all([
             dataProvider.listProjects(),
@@ -2410,7 +2419,8 @@ const updateProjectFilters = useCallback((updater) => {
             committeeInvitationsProvider ? committeeInvitationsProvider.listAllInvitations().catch(() => null) : null,
             // `null` = échec de lecture (liste pas encore créée, droits) : on garde les comités
             // locaux ou de l'ancien settings.json plutôt que de les confondre avec une liste vide.
-            committeesProvider.listAllCommittees().catch(() => null)
+            committeesProvider.listAllCommittees().catch(() => null),
+            projectActivityProvider ? projectActivityProvider.listAll().catch(() => null) : null
           ]);
 
         if (cancelled) {
@@ -2464,6 +2474,13 @@ const updateProjectFilters = useCallback((updater) => {
             return acc;
           }, {}));
           setAreCommitteeInvitationsLoaded(true);
+        }
+
+        if (Array.isArray(serverProjectActivity)) {
+          setProjectActivityRecords(serverProjectActivity.reduce((acc, record) => {
+            acc[record.projectId] = record;
+            return acc;
+          }, {}));
         }
 
         if (Array.isArray(faqServerEntries)) {
@@ -3824,6 +3841,18 @@ const updateProjectFilters = useCallback((updater) => {
       })
       : null;
 
+    projectActivityQueueRef.current = projectActivityProvider
+      ? createRetryQueue({
+        processItem: async (row) => {
+          const { record } = await projectActivityProvider.syncRow(row, { userEmail: currentUserEmail });
+          if (record) {
+            setProjectActivityRecords((prev) => ({ ...(prev || {}), [row.projectId]: record }));
+          }
+        },
+        getItemKey: (row) => row.projectId
+      })
+      : null;
+
     sampleProjectsQueueRef.current = createRetryQueue({
       processItem: async (payload) => {
         if (payload.action === 'remove') {
@@ -4024,6 +4053,7 @@ const updateProjectFilters = useCallback((updater) => {
       committeesQueueRef.current?.flush();
       sampleProjectsQueueRef.current?.flush();
       committeeInvitationsQueueRef.current?.flush();
+      projectActivityQueueRef.current?.flush();
       faqQueueRef.current?.flush();
       inspirationsQueueRef.current?.flush();
     };
@@ -7665,29 +7695,43 @@ const updateProjectFilters = useCallback((updater) => {
     return handleResumeProject(projectId) ? { ok: true } : { ok: false, reason: 'unavailable' };
   }, [canManageProject, handleResumeProject, isSimulatedSession]);
 
-  // Relance d'inactivité (projectHold.js) : pas de serveur, la passe tourne dans la session de
-  // quiconque ouvre l'application et touche au projet — porteur, co-porteur, expert d'une équipe
-  // du projet — puisque le porteur inactif est justement celui qui ne l'ouvre pas. Pas un
-  // administrateur à ce seul titre : sa session écrirait dans tous les projets à la fois. La date
-  // de relance, écrite avant l'envoi, rend la passe idempotente.
+  // Relance d'inactivité (projectHold.js). En mode SharePoint, c'est un flux Power Automate
+  // planifié qui l'envoie (CN_ProjectActivity, projectActivitySync.js) : l'application ne fait
+  // que tenir la liste à jour et recopier dans le projet la date de relance écrite par le flux.
+  // Hors SharePoint — ou tant que la liste ne peut pas être lue —, la passe tourne dans la
+  // session de quiconque ouvre l'application et touche au projet : porteur, co-porteur, expert
+  // d'une équipe du projet, puisque le porteur inactif est justement celui qui ne l'ouvre pas.
+  // Pas un administrateur à ce seul titre : sa session écrirait dans tous les projets à la fois.
+  // La date de relance, écrite avant l'envoi, rend la passe idempotente.
+  const activityReminderActions = useMemo(() => [
+    {
+      label: 'My project is still in progress',
+      urlParams: { [PROJECT_ACTIVITY_PARAM]: PROJECT_ACTIVITY_CONFIRM }
+    },
+    { label: 'Put it on standby or cancel it', tone: 'secondary' }
+  ], []);
+  const isActivityReminderSessionReady = isHydrated && !isSimulatedSession && !isOnboardingActive
+    && Boolean(currentUserEmail)
+    && ['local-only', 'synced', 'partial'].includes(sharePointSync.state);
+  const isProjectActivityConcerned = useCallback((project) => canManageProject(project)
+    || getProjectExpertTeams(project).some((team) => isContactOfTeam(team, currentUserEmail)),
+  [canManageProject, currentUserEmail, getProjectExpertTeams, isContactOfTeam]);
+  const isProjectValidatedForActivity = useCallback(
+    (project) => computeProjectValidationStatus(project, { teams, validationCommitteeConfig }).status === 'validated',
+    [teams, validationCommitteeConfig]
+  );
+
   const activityReminderSentRef = useRef(new Set());
   useEffect(() => {
-    if (!isHydrated || isSimulatedSession || isOnboardingActive || !currentUserEmail
-      || !['local-only', 'synced', 'partial'].includes(sharePointSync.state)) {
+    if (!isActivityReminderSessionReady || projectActivityRecords !== null) {
       return;
     }
     const now = Date.now();
     liveProjects.forEach((project) => {
-      if (!project?.id || activityReminderSentRef.current.has(project.id)) {
+      if (!project?.id || activityReminderSentRef.current.has(project.id) || !isProjectActivityConcerned(project)) {
         return;
       }
-      const isConcerned = canManageProject(project)
-        || getProjectExpertTeams(project).some((team) => isContactOfTeam(team, currentUserEmail));
-      if (!isConcerned) {
-        return;
-      }
-      const isValidated = computeProjectValidationStatus(project, { teams, validationCommitteeConfig }).status === 'validated';
-      if (!isActivityReminderDue(project, { now, isValidated })) {
+      if (!isActivityReminderDue(project, { now, isValidated: isProjectValidatedForActivity(project) })) {
         return;
       }
       activityReminderSentRef.current.add(project.id);
@@ -7699,30 +7743,101 @@ const updateProjectFilters = useCallback((updater) => {
       notifyOwnerAndCoOwners(updatedProject, NOTIFICATION_TYPES.PROJECT_ACTIVITY_CHECK_OWNER, {
         view: 'synthesis',
         includeActor: true,
-        actions: [
-          {
-            label: 'My project is still in progress',
-            urlParams: { [PROJECT_ACTIVITY_PARAM]: PROJECT_ACTIVITY_CONFIRM }
-          },
-          { label: 'Put it on standby or cancel it', tone: 'secondary' }
-        ]
+        actions: activityReminderActions
       });
     });
   }, [
+    activityReminderActions,
     applyProjectAnswersPatch,
-    canManageProject,
-    currentUserEmail,
-    getProjectExpertTeams,
-    isContactOfTeam,
-    isHydrated,
-    isOnboardingActive,
-    isSimulatedSession,
+    isActivityReminderSessionReady,
+    isProjectActivityConcerned,
+    isProjectValidatedForActivity,
     liveProjects,
     notifyOwnerAndCoOwners,
-    sharePointSync.state,
-    teams,
-    validationCommitteeConfig
+    projectActivityRecords
   ]);
+
+  // Le mail que le flux déposera tel quel dans CN_NotificationsQueue : préparé ici, parce que
+  // seule l'application sait le rédiger. Sans date ni auteur, puisqu'il part plus tard.
+  const buildActivityReminderMail = useCallback((project) => {
+    const recipients = buildOwnerNotificationRecipients(project);
+    const view = 'synthesis';
+    const notification = buildNotification({
+      type: NOTIFICATION_TYPES.PROJECT_ACTIVITY_CHECK_OWNER,
+      projectName: project.projectName,
+      projectId: project.id,
+      actorName: 'Project Navigator',
+      actorEmail: '',
+      ownerEmail: project.ownerEmail,
+      appUrl: buildNotificationUrl(project.id, view),
+      occurredAt: '',
+      actions: activityReminderActions.map((action) => ({
+        label: action.label,
+        tone: action.tone || 'primary',
+        url: buildNotificationUrl(project.id, view, undefined, action.urlParams || {})
+      }))
+    });
+    return { ...recipients, subject: notification.subject, body: notification.body, notificationType: notification.actionType };
+  }, [activityReminderActions, buildNotificationUrl, buildOwnerNotificationRecipients]);
+
+  // Synchronisation de CN_ProjectActivity : seules les lignes qui ont changé sont écrites, et
+  // seulement par une session concernée par le projet (pas un administrateur à ce seul titre).
+  useEffect(() => {
+    const queue = projectActivityQueueRef.current;
+    if (!queue || !isActivityReminderSessionReady || projectActivityRecords === null) {
+      return;
+    }
+    const rows = projects
+      .filter((project) => project?.id && project.status === 'submitted' && !project.isDemo)
+      .filter((project) => isProjectActivityConcerned(project))
+      .map((project) => {
+        const isTracked = isEligibleForActivityCheck(project, {
+          isTrashed: isProjectTrashed(project),
+          isValidated: isProjectValidatedForActivity(project)
+        });
+        const recipients = buildOwnerNotificationRecipients(project);
+        return { project, isTracked, recipients };
+      });
+    const candidates = rows.map(({ project, isTracked, recipients }) => buildProjectActivityRow({
+      project,
+      isTracked,
+      to: recipients.to,
+      cc: recipients.cc
+    }));
+    const changedIds = new Set(selectProjectActivityRowsToSync(candidates, projectActivityRecords).map((row) => row.projectId));
+    rows
+      .filter(({ project }) => changedIds.has(project.id))
+      .forEach(({ project, isTracked }) => {
+        const mail = buildActivityReminderMail(project);
+        queue.enqueue(buildProjectActivityRow({ project, isTracked, ...mail }));
+      });
+  }, [
+    buildActivityReminderMail,
+    buildOwnerNotificationRecipients,
+    isActivityReminderSessionReady,
+    isProjectActivityConcerned,
+    isProjectValidatedForActivity,
+    projectActivityRecords,
+    projects
+  ]);
+
+  // La relance envoyée par le flux est recopiée dans le marqueur du projet : c'est lui que
+  // lisent l'abandon à J+15, les badges et l'onglet « Abandonnés / en standby ».
+  const adoptedActivityReminderRef = useRef(new Map());
+  useEffect(() => {
+    if (!isActivityReminderSessionReady || !projectActivityRecords) {
+      return;
+    }
+    liveProjects.forEach((project) => {
+      const at = getReminderSentAtToAdopt(project, projectActivityRecords[project?.id]);
+      if (!at || adoptedActivityReminderRef.current.get(project.id) === at || !isProjectActivityConcerned(project)) {
+        return;
+      }
+      adoptedActivityReminderRef.current.set(project.id, at);
+      const nextAnswers = withActivityReminderSent(project.answers, { at });
+      applyProjectAnswersPatch(project.id, { [ACTIVITY_CHECK_KEY]: nextAnswers[ACTIVITY_CHECK_KEY] });
+    });
+  }, [applyProjectAnswersPatch, isActivityReminderSessionReady, isProjectActivityConcerned, liveProjects, projectActivityRecords]);
 
   // Supprimer un projet le met à la corbeille (voir `projectTrash.js`) : la ligne reste, marquée,
   // et sort de toutes les listes et files compliance. Un projet encore `submitted` garde son

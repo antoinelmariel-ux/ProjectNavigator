@@ -172,7 +172,7 @@ export const getLastProjectActivityAt = (project) => {
 
 // Le projet est-il dans le périmètre de la relance ? Envoyé, ni à la corbeille, ni en standby,
 // ni annulé, ni validé (`isValidated` : le verdict calculé par l'appelant, qui a les équipes).
-const isEligibleForActivityCheck = (project, { isTrashed = false, isValidated = false } = {}) => (
+export const isEligibleForActivityCheck = (project, { isTrashed = false, isValidated = false } = {}) => (
   project?.status === 'submitted'
   && !project?.isDemo
   && !isTrashed

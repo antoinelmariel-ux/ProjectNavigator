@@ -863,6 +863,84 @@ de la boîte partagée, séance par séance.
 
 ---
 
+## Étape 5 quinquies — Power Automate : la relance des projets inactifs (30 jours)
+
+Un projet envoyé à la compliance, ni validé, ni en standby, ni annulé, sur lequel **personne n'a
+rien fait depuis 30 jours** (aucun avis, message, mise à jour, confirmation…) déclenche un mail au
+porteur et aux co-porteurs : « Votre projet est-il toujours en cours ? », avec un bouton « My
+project is still in progress ». Sans réponse **15 jours** après la relance, l'application
+considère le projet comme abandonné (onglet « Abandonnés / en standby » des experts).
+
+Sans serveur, cette relance ne pourrait partir que lorsque quelqu'un ouvre l'application — or le
+porteur inactif est justement celui qui ne l'ouvre pas. **En mode SharePoint, c'est donc ce flux
+planifié qui l'envoie.** Il n'utilise que le connecteur SharePoint standard (pas de licence
+premium) et ne calcule rien : l'application prépare tout dans une liste dédiée.
+
+> Tant que la liste `CN_ProjectActivity` n'existe pas (ou ne peut pas être lue), l'application
+> continue d'envoyer elle-même la relance, comme en mode local : rien ne casse si ce flux est
+> mis en place plus tard. Dès que la liste est lisible, l'application **cesse** d'envoyer la
+> relance et ne fait plus que tenir la liste à jour — **le flux devient alors indispensable.**
+
+### La liste `CN_ProjectActivity` (une ligne par projet envoyé)
+
+Elle est créée par le script de vérification (`VERIFICATION-CONFIGURATION-SHAREPOINT.md`), ou à
+la main avec ces colonnes :
+
+| Colonne | Type | Écrite par | Contenu |
+|---|---|---|---|
+| `Title` | (existante) | application | nom du projet |
+| `ProjectId` | Une ligne de texte, **indexée** | application | identifiant du projet |
+| `IsTracked` | Oui/Non | application | Oui = le projet est concerné par la relance (envoyé, ni validé, ni en standby, ni annulé, ni à la corbeille) |
+| `LastActivityAt` | Date et heure | application | date de la dernière action sur le projet |
+| `ToEmails` | Plusieurs lignes de texte (texte brut) | application | porteur, séparé par `;` |
+| `CcEmails` | Plusieurs lignes de texte (texte brut) | application | co-porteurs, séparés par `;` |
+| `Subject` | Une ligne de texte | application | objet du mail de relance, prêt à l'emploi |
+| `Body` | Plusieurs lignes de texte (texte brut) | application | corps HTML du mail de relance, prêt à l'emploi |
+| `NotificationType` | Une ligne de texte | application | type à recopier dans la file de notifications |
+| `ReminderSentAt` | Date et heure | **flux uniquement** | date à laquelle la relance a été déposée |
+| `UpdatedByEmail` | Une ligne de texte | application | dernière session qui a mis la ligne à jour |
+| `UpdatedAt` | Date et heure | application | date de cette mise à jour |
+
+L'application n'écrit **jamais** `ReminderSentAt` ; le flux n'écrit **que** `ReminderSentAt`.
+Elle met la ligne à jour depuis la session de n'importe quelle personne concernée par le projet
+(porteur, co-porteur, expert d'une équipe du projet), et seulement quand quelque chose a changé.
+Quand le porteur clique sur « My project is still in progress », c'est l'application qui
+l'enregistre (le bouton ouvre l'application) : `LastActivityAt` repasse après `ReminderSentAt`,
+et le compteur de 30 jours repart de zéro.
+
+### Flux « CN – Relance des projets inactifs »
+
+1. **Déclencheur** : « Périodicité » → toutes les 1 jour (par exemple à 6 h).
+2. **SharePoint → Obtenir les éléments** sur `CN_ProjectActivity`, avec la requête de filtre :
+   `IsTracked eq 1 and LastActivityAt le '@{addDays(utcNow(), -30)}'`
+   (activer la pagination dans les paramètres de l'action si vous avez plus de 100 projets).
+3. **Appliquer à chacun** des éléments renvoyés, avec une **Condition** : la relance n'a pas déjà
+   été envoyée pour cette période d'inactivité, c'est-à-dire
+   `empty(items('Appliquer_à_chacun')?['ReminderSentAt'])` est égal à `true`
+   **OU** `ticks(items('Appliquer_à_chacun')?['ReminderSentAt'])` est inférieur à
+   `ticks(items('Appliquer_à_chacun')?['LastActivityAt'])`.
+4. **Si oui** :
+   - **SharePoint → Créer un élément** dans `CN_NotificationsQueue` : `Title` = `Subject`,
+     `NotificationType` = `NotificationType`, `ToEmails` = `ToEmails`, `CcEmails` = `CcEmails`,
+     `Body` = `Body`, `ProjectId` = `ProjectId`, `Status` = `Pending`. C'est le flux d'envoi de
+     l'étape 5 qui envoie ensuite le mail, rien à reconfigurer.
+   - **SharePoint → Mettre à jour l'élément** sur `CN_ProjectActivity` (Id de l'élément courant) :
+     `ReminderSentAt` = `utcNow()` (et `Title` = `Title` de l'élément, champ obligatoire de
+     l'action).
+5. **Si non** : rien.
+
+À la prochaine ouverture de l'application par une personne concernée, la date `ReminderSentAt`
+est recopiée dans le projet : le porteur voit « Votre confirmation est attendue », et le projet
+passe en « abandonné » 15 jours plus tard s'il ne s'y passe toujours rien.
+
+**Test** : dans `CN_ProjectActivity`, sur la ligne d'un projet de test suivi (`IsTracked` = Oui),
+mettez `LastActivityAt` à une date de plus de 30 jours et videz `ReminderSentAt`, puis lancez le
+flux à la main (« Tester » → « Manuellement ») : une ligne `Pending` apparaît dans
+`CN_NotificationsQueue`, le mail arrive, et `ReminderSentAt` est rempli. Relancez le flux : rien
+ne repart.
+
+---
+
 ## Étape 6 — Ce que fait l'application toute seule (pour info)
 
 - **Aucun fichier de paramètres à téléverser à la main.** L'app disposera dans son back-office
@@ -892,6 +970,10 @@ de la boîte partagée, séance par séance.
 - **Relance des dossiers pris en charge :** en mode SharePoint, l'app ne calcule et n'envoie plus
   elle-même cette relance (voir [étape 5 ter](#étape-5-ter--power-automate--le-flux-de-relance-des-dossiers-pris-en-charge-recommandé))
   — **ce flux Power Automate est le seul mécanisme restant.**
+- **Relance des projets inactifs (30 jours) :** en mode SharePoint, l'app tient à jour la liste
+  `CN_ProjectActivity` et cesse d'envoyer la relance elle-même dès que cette liste est lisible —
+  c'est alors le flux de l'[étape 5 quinquies](#étape-5-quinquies--power-automate--la-relance-des-projets-inactifs-30-jours)
+  qui l'envoie.
 
 ## Étape 7 — Ce que tu me transmets pour lancer la migration
 
