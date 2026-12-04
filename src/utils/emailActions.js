@@ -1,6 +1,7 @@
 import {
   MEETING_ANSWER_NO,
   MEETING_ANSWER_YES,
+  MEETING_COMMITTEE_PARAM,
   MEETING_RESPONSE_PARAM,
   MEETING_TEAM_PARAM
 } from './meetingRequests.js';
@@ -15,7 +16,12 @@ export const PROJECT_ACTIVITY_CONFIRM = 'active';
 export const EMAIL_ACTION_MEETING = 'meeting-response';
 export const EMAIL_ACTION_ACTIVITY = 'activity-confirm';
 
-export const EMAIL_ACTION_PARAM_NAMES = [MEETING_RESPONSE_PARAM, MEETING_TEAM_PARAM, PROJECT_ACTIVITY_PARAM];
+export const EMAIL_ACTION_PARAM_NAMES = [
+  MEETING_RESPONSE_PARAM,
+  MEETING_TEAM_PARAM,
+  MEETING_COMMITTEE_PARAM,
+  PROJECT_ACTIVITY_PARAM
+];
 
 const MAX_PARAM_LENGTH = 200;
 
@@ -34,7 +40,12 @@ export const readEmailAction = (search) => {
   }
   const meetingAnswer = readParam(params, MEETING_RESPONSE_PARAM);
   if (meetingAnswer === MEETING_ANSWER_YES || meetingAnswer === MEETING_ANSWER_NO) {
-    return { kind: EMAIL_ACTION_MEETING, answer: meetingAnswer, teamId: readParam(params, MEETING_TEAM_PARAM) };
+    return {
+      kind: EMAIL_ACTION_MEETING,
+      answer: meetingAnswer,
+      teamId: readParam(params, MEETING_TEAM_PARAM),
+      committeeId: readParam(params, MEETING_COMMITTEE_PARAM)
+    };
   }
   if (readParam(params, PROJECT_ACTIVITY_PARAM) === PROJECT_ACTIVITY_CONFIRM) {
     return { kind: EMAIL_ACTION_ACTIVITY };

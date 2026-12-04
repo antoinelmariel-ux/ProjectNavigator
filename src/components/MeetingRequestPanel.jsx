@@ -35,7 +35,9 @@ export const MeetingRequestPanel = ({
   answers,
   currentUserEmail,
   expertTeamIds = [],
+  expertCommitteeIds = [],
   teamNamesById = {},
+  committeeNamesById = {},
   canOrganize = false,
   canRequest = false,
   onRequest,
@@ -60,8 +62,13 @@ export const MeetingRequestPanel = ({
 
   const isOpen = Boolean(round) && !round.organizedAt;
   const isOrganizedAndUpcoming = Boolean(round?.organizedAt) && isMeetingPending(answers);
-  const myTeamId = expertTeamIds[0] || '';
-  const isExpert = expertTeamIds.length > 0;
+  // Au titre de quel périmètre la personne demande ou répond : son équipe d'abord, sinon son comité.
+  const myPerimeter = expertTeamIds[0]
+    ? { teamId: expertTeamIds[0] }
+    : expertCommitteeIds[0]
+      ? { committeeId: expertCommitteeIds[0] }
+      : null;
+  const isExpert = Boolean(myPerimeter);
 
   if (!round && !(canRequest && isExpert)) {
     return null;
@@ -72,8 +79,8 @@ export const MeetingRequestPanel = ({
 
   const requestersText = requesters
     .map((entry) => {
-      const teamName = teamNamesById[entry.teamId];
-      return teamName ? `${personLabel(entry.email)} (${teamName})` : personLabel(entry.email);
+      const perimeterName = entry.teamId ? teamNamesById[entry.teamId] : committeeNamesById[entry.committeeId];
+      return perimeterName ? `${personLabel(entry.email)} (${perimeterName})` : personLabel(entry.email);
     })
     .join(', ');
 
@@ -112,7 +119,7 @@ export const MeetingRequestPanel = ({
           <p className="m-0 text-xs text-violet-900/80">{t('synthesisReport.meeting.requestHint')}</p>
           <button
             type="button"
-            onClick={() => onRequest?.(myTeamId)}
+            onClick={() => onRequest?.(myPerimeter)}
             className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-800"
             data-testid="meeting-request-button"
           >
@@ -137,7 +144,7 @@ export const MeetingRequestPanel = ({
                   <span className="text-xs font-semibold">{t('synthesisReport.meeting.youAskedToBeInvited')}</span>
                   <button
                     type="button"
-                    onClick={() => onRespond?.(MEETING_ANSWER_NO, myTeamId)}
+                    onClick={() => onRespond?.(MEETING_ANSWER_NO, myPerimeter)}
                     className="rounded-lg border border-violet-300 bg-white px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-100"
                   >
                     {t('synthesisReport.meeting.changeToNo')}
@@ -150,7 +157,7 @@ export const MeetingRequestPanel = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => onRespond?.(MEETING_ANSWER_YES, myTeamId)}
+                    onClick={() => onRespond?.(MEETING_ANSWER_YES, myPerimeter)}
                     className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-800"
                     data-testid="meeting-answer-yes"
                   >
@@ -159,7 +166,7 @@ export const MeetingRequestPanel = ({
                   {!myResponse && (
                     <button
                       type="button"
-                      onClick={() => onRespond?.(MEETING_ANSWER_NO, myTeamId)}
+                      onClick={() => onRespond?.(MEETING_ANSWER_NO, myPerimeter)}
                       className="rounded-lg border border-violet-300 bg-white px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-100"
                       data-testid="meeting-answer-no"
                     >

@@ -41,7 +41,7 @@ import {
 import { getDisplayNameFromEmail } from './committee/committeeFormat.js';
 import { MeetingRequestPanel } from './MeetingRequestPanel.jsx';
 import { ProjectHoldPanel } from './ProjectHoldPanel.jsx';
-import { getMeetingRequestedTeamIds } from '../utils/meetingRequests.js';
+import { getMeetingRequestedCommitteeIds, getMeetingRequestedTeamIds } from '../utils/meetingRequests.js';
 import { normalizeTeamContacts } from '../utils/teamContacts.js';
 import { resolveTeamRecipients } from '../utils/teamMemberRules.js';
 import {
@@ -1238,15 +1238,30 @@ export const SynthesisReport = ({
   );
   const committeeRequests = useMemo(() => getCommitteeRequests(answers), [answers]);
   const meetingRequestedTeamIds = useMemo(() => new Set(getMeetingRequestedTeamIds(answers)), [answers]);
+  const meetingRequestedCommitteeIds = useMemo(() => new Set(getMeetingRequestedCommitteeIds(answers)), [answers]);
   const meetingTeamNamesById = useMemo(() => relevantTeams.reduce((acc, team) => {
     if (team?.id) {
       acc[team.id] = resolveLocalizedText(team.name, language) || team.id;
     }
     return acc;
   }, {}), [language, relevantTeams]);
+  const meetingCommitteeNamesById = useMemo(() => triggeredValidationCommittees.reduce((acc, committee) => {
+    if (committee?.id) {
+      acc[committee.id] = committee.name || committee.id;
+    }
+    return acc;
+  }, {}), [triggeredValidationCommittees]);
   const meetingExpertTeamIds = useMemo(
     () => relevantTeams.map((team) => team?.id).filter((teamId) => complianceTeamIdsForUser.has(teamId)),
     [complianceTeamIdsForUser, relevantTeams]
+  );
+  // Présidence comprise : l'application informe tous les participants d'un comité.
+  const meetingExpertCommitteeIds = useMemo(
+    () => (currentUserEmail ? triggeredValidationCommittees : [])
+      .filter((committee) => committee?.id && listCommitteeParticipants(committee)
+        .some((participant) => participant.email === currentUserEmail))
+      .map((committee) => committee.id),
+    [currentUserEmail, triggeredValidationCommittees]
   );
   const handleWithdrawCommitteeRequest = useCallback(async (committee) => {
     if (typeof onWithdrawCommitteeRequest !== 'function') {
@@ -3131,7 +3146,9 @@ export const SynthesisReport = ({
                 answers={answers}
                 currentUserEmail={currentUserEmail}
                 expertTeamIds={meetingExpertTeamIds}
+                expertCommitteeIds={meetingExpertCommitteeIds}
                 teamNamesById={meetingTeamNamesById}
+                committeeNamesById={meetingCommitteeNamesById}
                 canRequest={typeof onRequestMeeting === 'function'}
                 canOrganize={isProjectEditable && typeof onOrganizeMeeting === 'function'}
                 onRequest={onRequestMeeting}
@@ -4656,6 +4673,14 @@ export const SynthesisReport = ({
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
+                            {meetingRequestedCommitteeIds.has(committee.id) && (
+                              <span
+                                className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800"
+                                data-testid={`committee-meeting-badge-${committee.id}`}
+                              >
+                                {t('synthesisReport.meeting.requestedBadge')}
+                              </span>
+                            )}
                             {canManageCommitteeRequests
                               && typeof onWithdrawCommitteeRequest === 'function'
                               && committeeRequests[committee.id] && (

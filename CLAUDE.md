@@ -1085,23 +1085,29 @@ A mail cannot record anything: `notify({ actions: [{label, urlParams, tone}] })`
 (`readEmailAction`, `pendingEmailActionRef` in `App.jsx`) keeps it, removes it from the URL, and the
 pending-link effect records the answer **under the signed-in identity, after checking its rights**,
 before opening the project (opening first would load the pre-answer state that the sync then rewrites).
-Two actions exist: `meetingResponse=yes|no` (+ `meetingTeam`) and `projectActivity=active`. Refused
+Two actions exist: `meetingResponse=yes|no` (+ `meetingTeam` or `meetingCommittee`) and `projectActivity=active`. Refused
 in « Voir en tant que » (notice), never re-applied on reload.
 
 ## Meeting with the internal experts (« Réunion demandée »)
 
-An expert of the project asks, from the team block of « Enjeux du projet » (`MeetingRequestPanel.jsx`),
-to meet the other experts and the owner. `src/utils/meetingRequests.js`, marker
+An expert of the project — a team contact or a member of a triggered committee (president and
+vice-president included, `listCommitteeParticipants`) — asks, from the team block of « Enjeux du
+projet » (`MeetingRequestPanel.jsx`), to meet the other experts and the owner. `src/utils/meetingRequests.js`, marker
 `answers.__meeting_requests__` (one open round, older rounds in `history`):
 
 - **A separate marker, never an opinion**: the requester keeps their opinion; the team header gets a
-  « Réunion demandée » badge (`team-meeting-badge-<teamId>`). While a meeting is pending (open round
+  « Réunion demandée » badge (`team-meeting-badge-<teamId>`, `committee-meeting-badge-<committeeId>` on a
+  committee card). Each response records the one perimeter it is given for: `teamId` *or* `committeeId`
+  (team first when the person is both). While a meeting is pending (open round
   with a « yes », or organized and not yet over) `computeProjectValidationStatus` cannot return
   `validated` (it stays `pending`, `meetingPending` in the result).
 - **Who is asked**: the claim-aware recipients of every *other* team of the project, minus
-  auto-validated and deferred teams (`handleRequestMeeting`) — committees are not asked, they meet in
-  sessions. The mail (`MEETING_REQUESTED_TEAM`) carries « I want to be invited » / « I do not need to
-  attend » buttons; « yes » puts that person (and their team badge) in « Réunion demandée ».
+  auto-validated and deferred teams, **plus every participant of the triggered, non-deferred
+  committees** (`getProjectMeetingCommittees`, `handleRequestMeeting`). Each person is asked once, for
+  the first perimeter found (teams first); the owner side is never asked. The mail
+  (`MEETING_REQUESTED_TEAM`) carries « I want to be invited » / « I do not need to attend » buttons
+  (`meetingTeam=` or `meetingCommittee=`); « yes » puts that person (and their perimeter's badge) in
+  « Réunion demandée ».
   `notified` remembers who was asked.
 - **Organizing** (owner/co-owner, « Organiser une réunion avec les Experts Internes »): date, time,
   duration, then an `.ics` download (`src/utils/meetingInvitation.js`, RFC 5545, folded lines):

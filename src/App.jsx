@@ -134,6 +134,7 @@ import {
 } from './utils/inspirationConfig.js';
 import {
   getRequestableValidationCommittees,
+  listCommitteeParticipants,
   normalizeValidationCommitteeConfig
 } from './utils/validationCommittee.js';
 import {
@@ -160,6 +161,7 @@ import { isTeamAutoValidated, resolveEffectiveTeamComplianceEntry } from './util
 import {
   MEETING_ANSWER_NO,
   MEETING_ANSWER_YES,
+  MEETING_COMMITTEE_PARAM,
   MEETING_REQUESTS_KEY,
   MEETING_RESPONSE_PARAM,
   MEETING_TEAM_PARAM,
@@ -7291,21 +7293,45 @@ const updateProjectFilters = useCallback((updater) => {
   const isContactOfTeam = useCallback((team, email) => Boolean(email) && normalizeTeamContacts(team)
     .some((contact) => normalizeEmail(contact) === email), []);
 
-  // « Réunion demandée » (meetingRequests.js). L'expert qui la demande bascule lui-même dans
-  // l'état ; les experts des autres équipes du projet — sauf celles validées automatiquement,
-  // où personne n'écrira jamais, et celles que la consultation par vagues n'a pas encore
-  // sollicitées — reçoivent un mail avec deux boutons de réponse. Le porteur est prévenu à
-  // l'ouverture de la demande, une seule fois.
-  const handleRequestMeeting = useCallback((teamId) => {
+  // Comités de validation déclenchés sur le projet et déjà sollicités (pas ceux qu'une
+  // consultation par vagues garde pour plus tard) : leurs membres sont des experts du projet.
+  const getProjectMeetingCommittees = useCallback((project) => {
+    const deferredKeys = new Set(
+      getDeferredPerimeters(project, { teams, validationCommitteeConfig }).map((perimeter) => perimeter.key)
+    );
+    return getSolicitablePerimeters(project, { teams, validationCommitteeConfig })
+      .filter((perimeter) => perimeter.type === PERIMETER_TYPE_COMMITTEE && !deferredKeys.has(perimeter.key))
+      .map((perimeter) => perimeter.committee)
+      .filter((committee) => committee?.id);
+  }, [teams, validationCommitteeConfig]);
+
+  const isMemberOfCommittee = useCallback((committee, email) => Boolean(email)
+    && listCommitteeParticipants(committee).some((participant) => participant.email === email), []);
+
+  // « Réunion demandée » (meetingRequests.js). L'expert (contact d'une équipe ou membre d'un
+  // comité) qui la demande bascule lui-même dans l'état ; les experts des autres équipes du
+  // projet — sauf celles validées automatiquement, où personne n'écrira jamais, et celles que la
+  // consultation par vagues n'a pas encore sollicitées — et les membres des comités déclenchés
+  // reçoivent un mail avec deux boutons de réponse. Le porteur est prévenu à l'ouverture de la
+  // demande, une seule fois.
+  const handleRequestMeeting = useCallback(({ teamId = '', committeeId = '' } = {}) => {
     const project = projectsRef.current.find((entry) => entry?.id === activeProjectId);
     if (!project || project.status !== 'submitted' || isProjectTrashed(project) || isSimulatedSession) {
       return null;
     }
     const projectTeams = getProjectExpertTeams(project);
-    const team = projectTeams.find((entry) => entry.id === teamId);
-    if (!team || !(isContactOfTeam(team, currentUserEmail) || isCurrentUserAdmin)) {
+    const projectCommittees = getProjectMeetingCommittees(project);
+    const team = teamId ? projectTeams.find((entry) => entry.id === teamId) : null;
+    const committee = !team && committeeId ? projectCommittees.find((entry) => entry.id === committeeId) : null;
+    const isAllowed = team
+      ? isContactOfTeam(team, currentUserEmail) || isCurrentUserAdmin
+      : Boolean(committee) && (isMemberOfCommittee(committee, currentUserEmail) || isCurrentUserAdmin);
+    if (!isAllowed) {
       return null;
     }
+    const requesterPerimeterName = team
+      ? resolveLocalizedText(team.name, DEFAULT_LANGUAGE)
+      : committee.name;
 
     const projectAnswers = project.answers || {};
     const wasOpen = isMeetingRequestOpen(projectAnswers);
@@ -7314,48 +7340,76 @@ const updateProjectFilters = useCallback((updater) => {
       getDeferredPerimeters(project, { teams, validationCommitteeConfig }).map((perimeter) => perimeter.key)
     );
     const teamEntries = projectAnswers[COMPLIANCE_COMMENTS_KEY]?.teams || {};
-    const recipientsByTeam = projectTeams
-      .filter((other) => other.id !== teamId
+    const ownerSide = new Set(normalizeRecipientList([
+      project.ownerEmail,
+      ...(Array.isArray(project.sharedWith) ? project.sharedWith : [])
+    ]));
+    // Une personne n'est informée qu'une fois, au titre du premier périmètre trouvé (ses équipes
+    // d'abord) : un expert d'une équipe qui siège aussi au comité ne reçoit pas deux mails.
+    const assigned = new Set([currentUserEmail, ...alreadyNotified, ...ownerSide]);
+    const takeNew = (emails) => normalizeRecipientList(emails).filter((email) => {
+      if (assigned.has(email)) {
+        return false;
+      }
+      assigned.add(email);
+      return true;
+    });
+    const teamRecipients = projectTeams
+      .filter((other) => other.id !== team?.id
         && !isTeamAutoValidated(project.analysis, other.id)
         && !deferredKeys.has(buildPerimeterKey(PERIMETER_TYPE_TEAM, other.id)))
       .map((other) => ({
-        team: other,
-        emails: normalizeRecipientList(resolveClaimAwareRecipients(
+        perimeter: { teamId: other.id },
+        name: resolveLocalizedText(other.name, DEFAULT_LANGUAGE),
+        focus: { kind: FOCUS_KIND_TEAM, id: other.id },
+        emails: takeNew(resolveClaimAwareRecipients(
           other,
           projectAnswers,
           getPerimeterClaim(teamEntries[other.id]),
           { profiles: userProfilesByEmail }
-        )).filter((email) => email !== currentUserEmail && !alreadyNotified.has(email))
-      }))
+        ))
+      }));
+    const committeeRecipients = projectCommittees
+      .map((other) => ({
+        perimeter: { committeeId: other.id },
+        name: other.name,
+        focus: { kind: FOCUS_KIND_COMMITTEE, id: other.id },
+        emails: takeNew(listCommitteeParticipants(other).map((participant) => participant.email))
+      }));
+    const recipientsByPerimeter = [...teamRecipients, ...committeeRecipients]
       .filter((entry) => entry.emails.length > 0);
 
     const nextAnswers = withMeetingRequested(projectAnswers, {
       by: currentUserEmail,
-      teamId,
-      notified: recipientsByTeam.flatMap((entry) => entry.emails)
+      teamId: team?.id || '',
+      committeeId: committee?.id || '',
+      notified: recipientsByPerimeter.flatMap((entry) => entry.emails)
     });
     const updatedProject = applyProjectAnswersPatch(project.id, { [MEETING_REQUESTS_KEY]: nextAnswers[MEETING_REQUESTS_KEY] });
     if (!updatedProject) {
       return null;
     }
 
-    recipientsByTeam.forEach(({ team: other, emails }) => {
+    recipientsByPerimeter.forEach(({ perimeter, name, focus, emails }) => {
+      const perimeterParams = perimeter.teamId
+        ? { [MEETING_TEAM_PARAM]: perimeter.teamId }
+        : { [MEETING_COMMITTEE_PARAM]: perimeter.committeeId };
       notify({
         type: NOTIFICATION_TYPES.MEETING_REQUESTED_TEAM,
         project: updatedProject,
         to: emails,
-        teamNames: [resolveLocalizedText(other.name, DEFAULT_LANGUAGE)].filter(Boolean),
+        teamNames: [name].filter(Boolean),
         view: 'synthesis',
-        focus: { kind: FOCUS_KIND_TEAM, id: other.id },
+        focus,
         actions: [
           {
             label: 'I want to be invited',
-            urlParams: { [MEETING_RESPONSE_PARAM]: MEETING_ANSWER_YES, [MEETING_TEAM_PARAM]: other.id }
+            urlParams: { [MEETING_RESPONSE_PARAM]: MEETING_ANSWER_YES, ...perimeterParams }
           },
           {
             label: 'I do not need to attend a meeting on this project',
             tone: 'secondary',
-            urlParams: { [MEETING_RESPONSE_PARAM]: MEETING_ANSWER_NO, [MEETING_TEAM_PARAM]: other.id }
+            urlParams: { [MEETING_RESPONSE_PARAM]: MEETING_ANSWER_NO, ...perimeterParams }
           }
         ]
       });
@@ -7363,7 +7417,7 @@ const updateProjectFilters = useCallback((updater) => {
     if (!wasOpen) {
       notifyOwnerAndCoOwners(updatedProject, NOTIFICATION_TYPES.MEETING_REQUESTED_OWNER, {
         view: 'synthesis',
-        teamNames: [resolveLocalizedText(team.name, DEFAULT_LANGUAGE)].filter(Boolean)
+        teamNames: [requesterPerimeterName].filter(Boolean)
       });
     }
     return nextAnswers;
@@ -7372,8 +7426,10 @@ const updateProjectFilters = useCallback((updater) => {
     applyProjectAnswersPatch,
     currentUserEmail,
     getProjectExpertTeams,
+    getProjectMeetingCommittees,
     isContactOfTeam,
     isCurrentUserAdmin,
+    isMemberOfCommittee,
     isSimulatedSession,
     notify,
     notifyOwnerAndCoOwners,
@@ -7384,7 +7440,7 @@ const updateProjectFilters = useCallback((updater) => {
 
   // Réponse d'un expert à une demande de réunion, depuis la synthèse ou d'un clic dans le mail.
   // Renvoie la raison d'un refus pour que l'arrivée par lien puisse l'expliquer.
-  const handleRespondToMeeting = useCallback((projectId, answer, teamId = '') => {
+  const handleRespondToMeeting = useCallback((projectId, answer, { teamId = '', committeeId = '' } = {}) => {
     const project = projectsRef.current.find((entry) => entry?.id === projectId);
     if (!project || isProjectTrashed(project) || project.status !== 'submitted') {
       return { ok: false, reason: 'unavailable' };
@@ -7392,19 +7448,40 @@ const updateProjectFilters = useCallback((updater) => {
     if (isSimulatedSession) {
       return { ok: false, reason: 'simulation' };
     }
-    const projectTeams = getProjectExpertTeams(project);
-    const team = projectTeams.find((entry) => entry.id === teamId && isContactOfTeam(entry, currentUserEmail))
-      || projectTeams.find((entry) => isContactOfTeam(entry, currentUserEmail));
-    if (!team) {
+    // Le périmètre du lien d'abord (celui au titre duquel la personne a été informée), sinon
+    // n'importe lequel des siens : une équipe, puis un comité.
+    const myTeams = getProjectExpertTeams(project).filter((entry) => isContactOfTeam(entry, currentUserEmail));
+    const myCommittees = getProjectMeetingCommittees(project)
+      .filter((entry) => isMemberOfCommittee(entry, currentUserEmail));
+    const linkedTeam = teamId ? myTeams.find((entry) => entry.id === teamId) : null;
+    const linkedCommittee = committeeId ? myCommittees.find((entry) => entry.id === committeeId) : null;
+    const perimeter = linkedTeam
+      ? { teamId: linkedTeam.id }
+      : linkedCommittee
+        ? { committeeId: linkedCommittee.id }
+        : myTeams[0]
+          ? { teamId: myTeams[0].id }
+          : myCommittees[0]
+            ? { committeeId: myCommittees[0].id }
+            : null;
+    if (!perimeter) {
       return { ok: false, reason: 'notExpert' };
     }
     if (!isMeetingRequestOpen(project.answers)) {
       return { ok: false, reason: 'closed' };
     }
-    const nextAnswers = withMeetingResponse(project.answers, { email: currentUserEmail, answer, teamId: team.id });
+    const nextAnswers = withMeetingResponse(project.answers, { email: currentUserEmail, answer, ...perimeter });
     applyProjectAnswersPatch(project.id, { [MEETING_REQUESTS_KEY]: nextAnswers[MEETING_REQUESTS_KEY] });
     return { ok: true };
-  }, [applyProjectAnswersPatch, currentUserEmail, getProjectExpertTeams, isContactOfTeam, isSimulatedSession]);
+  }, [
+    applyProjectAnswersPatch,
+    currentUserEmail,
+    getProjectExpertTeams,
+    getProjectMeetingCommittees,
+    isContactOfTeam,
+    isMemberOfCommittee,
+    isSimulatedSession
+  ]);
 
   // « Organiser une réunion avec les Experts Internes » : un fichier .ics que le porteur ouvre
   // dans Outlook (obligatoires : ceux qui ont demandé la réunion ; facultatifs : les experts
@@ -8048,7 +8125,10 @@ const updateProjectFilters = useCallback((updater) => {
       pendingEmailActionRef.current = null;
       let result = { ok: false, reason: 'unavailable' };
       if (pendingEmailAction.kind === EMAIL_ACTION_MEETING) {
-        result = handleRespondToMeeting(matchingProject.id, pendingEmailAction.answer, pendingEmailAction.teamId);
+        result = handleRespondToMeeting(matchingProject.id, pendingEmailAction.answer, {
+          teamId: pendingEmailAction.teamId,
+          committeeId: pendingEmailAction.committeeId
+        });
         setAppNotice(result.ok
           ? t(pendingEmailAction.answer === MEETING_ANSWER_YES
             ? 'synthesisReport.meeting.notices.answeredYes'
@@ -10863,7 +10943,7 @@ const updateProjectFilters = useCallback((updater) => {
               onWithdrawCommitteeRequest={activeProjectId && !isSimulatedSession && !isExpertTourActive ? handleWithdrawCommitteeRequest : undefined}
               onRequestMeeting={activeProjectId && !isSimulatedSession && !isExpertTourActive && !isOnboardingActive ? handleRequestMeeting : undefined}
               onRespondToMeeting={activeProjectId && !isSimulatedSession && !isExpertTourActive && !isOnboardingActive
-                ? (answer, teamId) => handleRespondToMeeting(activeProjectId, answer, teamId)
+                ? (answer, perimeter) => handleRespondToMeeting(activeProjectId, answer, perimeter)
                 : undefined}
               onOrganizeMeeting={activeProjectId && !isExpertTourActive && !isOnboardingActive ? handleOrganizeMeeting : undefined}
               onSetProjectHold={activeProjectId && !isSimulatedSession && !isExpertTourActive && !isOnboardingActive

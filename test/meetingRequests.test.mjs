@@ -6,6 +6,7 @@ import {
   MEETING_REQUESTS_KEY,
   buildMeetingAttendees,
   getMeetingRequest,
+  getMeetingRequestedCommitteeIds,
   getMeetingRequestedTeamIds,
   getMeetingRequesters,
   getMeetingResponse,
@@ -95,4 +96,26 @@ test('rejoindre un tour ouvert garde son ouverture et ses informés', () => {
   assert.equal(round.requestedBy, 'alice@example.com');
   assert.deepEqual(round.notified, ['carol@example.com']);
   assert.equal(getMeetingResponse(joined, 'bob@example.com').answer, MEETING_ANSWER_YES);
+});
+
+test('les membres d’un comité demandent et répondent au titre du comité', () => {
+  let answers = withMeetingRequested({}, {
+    by: 'chair@example.com', committeeId: 'cvc', notified: ['bob@example.com', 'member@example.com'], at: AT
+  });
+  assert.equal(getMeetingRequest(answers).requestedByCommitteeId, 'cvc');
+  assert.equal(getMeetingRequest(answers).requestedByTeamId, '');
+  assert.deepEqual(getMeetingRequestedCommitteeIds(answers), ['cvc']);
+  assert.deepEqual(getMeetingRequestedTeamIds(answers), []);
+
+  answers = withMeetingResponse(answers, { email: 'member@example.com', answer: MEETING_ANSWER_YES, committeeId: 'cvc2' });
+  answers = withMeetingResponse(answers, { email: 'bob@example.com', answer: MEETING_ANSWER_YES, teamId: 'legal', committeeId: 'cvc' });
+  assert.deepEqual(getMeetingResponse(answers, 'bob@example.com'), {
+    answer: MEETING_ANSWER_YES, at: getMeetingResponse(answers, 'bob@example.com').at, teamId: 'legal', committeeId: ''
+  });
+  assert.deepEqual(getMeetingRequestedCommitteeIds(answers), ['cvc', 'cvc2']);
+  assert.deepEqual(getMeetingRequestedTeamIds(answers), ['legal']);
+  assert.deepEqual(buildMeetingAttendees(answers).required, ['chair@example.com', 'member@example.com', 'bob@example.com']);
+
+  const organized = withMeetingOrganized(answers, { by: 'owner@example.com', scheduledAt: '2026-05-10T08:00:00.000Z' });
+  assert.deepEqual(getMeetingRequestedCommitteeIds(organized), []);
 });

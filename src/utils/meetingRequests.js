@@ -9,7 +9,9 @@ import { normalizeEmail } from './normalizeEmail.js';
 // informé répond oui (il veut être invité) ou non (il n'a pas besoin d'y participer), et elle
 // se ferme quand le porteur organise la réunion. Une nouvelle demande après coup ouvre un
 // nouveau tour ; l'ancien part dans l'historique. Les réponses sont personnelles (une adresse,
-// pas une équipe) parce que l'invitation l'est : on invite des gens, pas des périmètres.
+// pas une équipe) parce que l'invitation l'est : on invite des gens, pas des périmètres. Chaque
+// réponse garde le périmètre au titre duquel la personne répond : une équipe (`teamId`) ou un
+// comité de validation (`committeeId`), dont les membres sont des experts du projet comme les autres.
 export const MEETING_REQUESTS_KEY = '__meeting_requests__';
 
 export const MEETING_ANSWER_YES = 'yes';
@@ -18,6 +20,7 @@ const ANSWERS = [MEETING_ANSWER_YES, MEETING_ANSWER_NO];
 
 export const MEETING_RESPONSE_PARAM = 'meetingResponse';
 export const MEETING_TEAM_PARAM = 'meetingTeam';
+export const MEETING_COMMITTEE_PARAM = 'meetingCommittee';
 
 export const DEFAULT_MEETING_DURATION_MINUTES = 60;
 const MAX_HISTORY = 10;
@@ -45,7 +48,8 @@ const normalizeResponses = (value) => {
     acc[email] = {
       answer,
       at: toText(entry?.at),
-      teamId: toText(entry?.teamId)
+      teamId: toText(entry?.teamId),
+      committeeId: toText(entry?.committeeId)
     };
     return acc;
   }, {});
@@ -60,6 +64,7 @@ const normalizeRound = (value) => {
     requestedAt: toText(value.requestedAt),
     requestedBy: normalizeEmail(value.requestedBy || ''),
     requestedByTeamId: toText(value.requestedByTeamId),
+    requestedByCommitteeId: toText(value.requestedByCommitteeId),
     notified: toEmailList(value.notified),
     responses: normalizeResponses(value.responses),
     organizedAt: toText(value.organizedAt),
@@ -81,6 +86,12 @@ export const getMeetingRequest = (answers) => {
   return { ...round, history };
 };
 
+// Une réponse vaut au titre d'un seul périmètre : l'équipe d'abord, sinon le comité.
+const buildResponse = (answer, at, { teamId = '', committeeId = '' } = {}) => {
+  const team = toText(teamId);
+  return { answer, at, teamId: team, committeeId: team ? '' : toText(committeeId) };
+};
+
 const serialize = (round, history) => {
   const { history: _ignored, ...rest } = round;
   return history.length > 0 ? { ...rest, history: history.slice(-MAX_HISTORY) } : rest;
@@ -99,7 +110,7 @@ export const getMeetingRequesters = (answers) => {
   }
   return Object.entries(round.responses)
     .filter(([, entry]) => entry.answer === MEETING_ANSWER_YES)
-    .map(([email, entry]) => ({ email, teamId: entry.teamId, at: entry.at }));
+    .map(([email, entry]) => ({ email, teamId: entry.teamId, committeeId: entry.committeeId, at: entry.at }));
 };
 
 // Une réunion est « en attente » tant que le tour est ouvert avec au moins une demande, ou
@@ -128,6 +139,14 @@ export const getMeetingRequestedTeamIds = (answers) => {
   return Array.from(new Set(getMeetingRequesters(answers).map((entry) => entry.teamId).filter(Boolean)));
 };
 
+// Comités dont au moins un membre a demandé la réunion dans le tour en cours (ouvert).
+export const getMeetingRequestedCommitteeIds = (answers) => {
+  if (!isMeetingRequestOpen(answers)) {
+    return [];
+  }
+  return Array.from(new Set(getMeetingRequesters(answers).map((entry) => entry.committeeId).filter(Boolean)));
+};
+
 export const getMeetingResponse = (answers, email) => {
   const round = getMeetingRequest(answers);
   const normalized = normalizeEmail(email || '');
@@ -140,7 +159,13 @@ export const getMeetingResponse = (answers, email) => {
 // Ouvre un tour (ou rejoint celui qui est ouvert) au nom de `by`, qui veut évidemment être
 // invité. `notified` : les experts à qui l'on vient d'annoncer la demande, pour savoir plus
 // tard qui n'a pas répondu (ils seront invités en facultatif).
-export const withMeetingRequested = (answers, { by, teamId = '', notified = [], at = new Date().toISOString() } = {}) => {
+export const withMeetingRequested = (answers, {
+  by,
+  teamId = '',
+  committeeId = '',
+  notified = [],
+  at = new Date().toISOString()
+} = {}) => {
   const email = normalizeEmail(by || '');
   if (!email) {
     return answers;
@@ -154,6 +179,7 @@ export const withMeetingRequested = (answers, { by, teamId = '', notified = [], 
       requestedAt: at,
       requestedBy: email,
       requestedByTeamId: toText(teamId),
+      requestedByCommitteeId: toText(teamId) ? '' : toText(committeeId),
       notified: [],
       responses: {},
       organizedAt: '',
@@ -165,14 +191,20 @@ export const withMeetingRequested = (answers, { by, teamId = '', notified = [], 
   const next = {
     ...base,
     notified: toEmailList([...base.notified, ...notified]).filter((entry) => entry !== email),
-    responses: { ...base.responses, [email]: { answer: MEETING_ANSWER_YES, at, teamId: toText(teamId) } }
+    responses: { ...base.responses, [email]: buildResponse(MEETING_ANSWER_YES, at, { teamId, committeeId }) }
   };
   return { ...(answers || {}), [MEETING_REQUESTS_KEY]: serialize(next, nextHistory) };
 };
 
 // Réponse d'un expert informé : oui, il bascule en « Réunion demandée » ; non, il n'a pas
 // besoin d'y participer. Sans tour ouvert, rien ne change (un lien de mail trop ancien).
-export const withMeetingResponse = (answers, { email, answer, teamId = '', at = new Date().toISOString() } = {}) => {
+export const withMeetingResponse = (answers, {
+  email,
+  answer,
+  teamId = '',
+  committeeId = '',
+  at = new Date().toISOString()
+} = {}) => {
   const normalized = normalizeEmail(email || '');
   const current = getMeetingRequest(answers);
   if (!normalized || !ANSWERS.includes(answer) || !current || current.organizedAt) {
@@ -180,7 +212,7 @@ export const withMeetingResponse = (answers, { email, answer, teamId = '', at = 
   }
   const next = {
     ...current,
-    responses: { ...current.responses, [normalized]: { answer, at, teamId: toText(teamId) } }
+    responses: { ...current.responses, [normalized]: buildResponse(answer, at, { teamId, committeeId }) }
   };
   return { ...(answers || {}), [MEETING_REQUESTS_KEY]: serialize(next, current.history) };
 };

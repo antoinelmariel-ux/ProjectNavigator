@@ -10,10 +10,13 @@ import { listCommitteeParticipants } from '../src/utils/validationCommittee.js';
 
 test('réponses données d’un clic depuis un mail', () => {
   assert.deepEqual(readEmailAction('?projectId=p1&meetingResponse=yes&meetingTeam=quality'), {
-    kind: EMAIL_ACTION_MEETING, answer: 'yes', teamId: 'quality'
+    kind: EMAIL_ACTION_MEETING, answer: 'yes', teamId: 'quality', committeeId: ''
+  });
+  assert.deepEqual(readEmailAction('?meetingResponse=yes&meetingCommittee=cvc'), {
+    kind: EMAIL_ACTION_MEETING, answer: 'yes', teamId: '', committeeId: 'cvc'
   });
   assert.deepEqual(readEmailAction(new URLSearchParams('meetingResponse=no')), {
-    kind: EMAIL_ACTION_MEETING, answer: 'no', teamId: ''
+    kind: EMAIL_ACTION_MEETING, answer: 'no', teamId: '', committeeId: ''
   });
   assert.deepEqual(readEmailAction('?projectActivity=active'), { kind: EMAIL_ACTION_ACTIVITY });
   assert.equal(readEmailAction('?meetingResponse=maybe'), null);

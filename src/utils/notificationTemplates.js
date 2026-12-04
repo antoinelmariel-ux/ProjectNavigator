@@ -546,8 +546,8 @@ export const NOTIFICATION_CATALOG = {
     ],
     reason: (ctx) =>
       ctx.teamNames.length > 0
-        ? `your team (${ctx.teamNames.join(', ')}) is involved in the review of this project.`
-        : 'your team is involved in the review of this project.'
+        ? `your team or committee (${ctx.teamNames.join(', ')}) is involved in the review of this project.`
+        : 'your team or committee is involved in the review of this project.'
   },
 
   [NOTIFICATION_TYPES.MEETING_REQUESTED_OWNER]: {

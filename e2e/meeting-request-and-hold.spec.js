@@ -26,7 +26,20 @@ test.describe('Réunion avec les experts internes', () => {
     await gotoHome(page);
     await grantSelfComplianceExpertAndCommitteeAccess(page);
     await createAndSubmitProject(page);
-    await goToProjectsHome(page);
+    // Le comité par défaut n'a aucun critère : on le déclenche sur ce projet, comme le ferait un
+    // expert qui l'y réintègre.
+    await patchStateOnBoot(page, (stored) => {
+      (stored?.projects || []).forEach((project) => {
+        if (project?.status === 'submitted' && String(project.id || '').startsWith('project-')) {
+          const comments = project.answers.__compliance_team_comments__ || {};
+          comments.forcedCommitteeIds = ['committee-default'];
+          project.answers.__compliance_team_comments__ = comments;
+        }
+      });
+      return stored;
+    });
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Ouvrir' }).first()).toBeVisible();
     await openTriggeredProjectAndExpandTeam(page, 'Contrôle pub');
 
     const panel = page.getByTestId('meeting-request-panel');
@@ -48,6 +61,12 @@ test.describe('Réunion avec les experts internes', () => {
       expect(mail.body).toContain('meetingResponse=no');
       expect(mail.to).not.toContain(USER_EMAIL);
     });
+    // Les membres du comité déclenché sont informés aussi, au titre du comité.
+    const committeeMails = meetingMails.filter((mail) => /meetingCommittee=/.test(mail.body || ''));
+    expect(committeeMails.length).toBeGreaterThan(0);
+    committeeMails.forEach((mail) => expect(mail.body).not.toContain('meetingTeam='));
+    expect(committeeMails.flatMap((mail) => mail.to).sort())
+      .toEqual(['comite.validation@company.com', 'secretariat.validation@company.com']);
 
     await panel.getByTestId('meeting-organize-button').click();
     await expect(panel.getByTestId('meeting-attendees')).toBeVisible();
