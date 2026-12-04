@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from '../../react.js';
 import { useTranslation } from '../../i18n/LanguageContext.jsx';
-import { AlertTriangle, ChevronDown, Close, Download, Eye, Search, Settings } from '../icons.js';
+import { AlertTriangle, ChevronDown, Close, Download, Eye, Filter, Search, Settings } from '../icons.js';
 import { buttonClass } from '../../utils/buttonStyles.js';
 import { requestConfirmation } from '../ConfirmDialog.jsx';
 import { resolveLocalizedText } from '../../utils/localizedContent.js';
-import { foldSearchText } from '../../utils/adminProjectSearch.js';
 import { computeProjectValidationStatus } from '../../utils/projectValidationStatus.js';
 import { encodeShowcaseShareToken, SHOWCASE_SHARE_PARAM } from '../../utils/showcaseShareLink.js';
 import { isSharePointMode, withWebViewEnv } from '../../config/sharepointConfig.js';
@@ -13,6 +12,7 @@ import { buildXlsxWorkbook, XLSX_MIME_TYPE } from '../../utils/xlsxWriter.js';
 import {
   BUILTIN_COLUMNS,
   EMPTY_FILTER_VALUE,
+  areProjectSearchFiltersEqual,
   buildProjectSearchContext,
   buildProjectSearchExportRows,
   buildProjectSearchRows,
@@ -23,21 +23,19 @@ import {
   formatProjectSearchNumber,
   getColumnKind,
   listActiveFilterIds,
-  listColumnFilterValues,
   normalizeProjectSearchConfig,
   resolveProjectSearchConfig,
   sortProjectSearchRows
 } from '../../utils/projectSearch.js';
 import { ProjectSearchCharts } from './ProjectSearchCharts.jsx';
 import { ProjectSearchConfigEditor } from './ProjectSearchConfigEditor.jsx';
+import { ColumnFilter } from './ProjectSearchColumnFilter.jsx';
 
 const PAGE_SIZE = 50;
 const SAVE_DEBOUNCE_MS = 600;
 const MAX_CELL_LENGTH = 160;
 // Une colonne de texte libre (description…) trop étroite étire chaque ligne sur vingt lignes.
 const COLUMN_MIN_WIDTH = { text: '16rem', enum: '12rem' };
-// Au-delà, une liste de valeurs (porteurs, équipes…) se filtre avant de se cocher.
-const FILTER_SEARCH_THRESHOLD = 8;
 const TEXT_CLAMP_STYLE = { display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' };
 
 const STATUS_CHIP = {
@@ -55,8 +53,6 @@ const VERDICT_CHIP = {
   none: 'border-gray-200 bg-gray-50 text-gray-600'
 };
 
-const INPUT_CLASS = 'w-full rounded-lg border border-gray-300 px-3 py-1.5 text-sm';
-
 // Vitrine complète, en lecture seule, dans un nouvel onglet : c'est un lien de partage (`?sv=`),
 // qui ouvre la vitrine sans menu, sans édition ni commentaires, comme pour un destinataire.
 export const buildReadOnlyShowcaseUrl = (projectId, href) => {
@@ -73,85 +69,112 @@ export const buildReadOnlyShowcaseUrl = (projectId, href) => {
 
 const truncate = (text) => (text.length > MAX_CELL_LENGTH ? `${text.slice(0, MAX_CELL_LENGTH - 1)}…` : text);
 
-const ColumnFilter = ({ column, kind, rows, filter, onChange, label }) => {
-  const { t, language } = useTranslation();
-  const id = `project-search-filter-${column.id}`;
-  const safeFilter = filter || {};
-  const [optionQuery, setOptionQuery] = useState('');
+// Filtre d'une colonne ouvert depuis son en-tête. Fenêtre non modale, placée en `fixed` sous le
+// bouton : dans la zone défilante du tableau elle serait coupée. Elle suit son en-tête quand la
+// page défile (et se ferme s'il sort de l'écran), se ferme à Échap ou au clic ailleurs, et rend
+// alors le focus au bouton.
+const HeaderFilterPopover = ({ anchor, column, kind, rows, filter, savedFilter, label, onChange, onClear, onSave, onClose }) => {
+  const { t } = useTranslation();
+  const popoverRef = useRef(null);
+  const [position, setPosition] = useState(null);
 
-  if (kind === 'enum') {
-    const options = listColumnFilterValues(rows, column.id);
-    const selected = Array.isArray(safeFilter.values) ? safeFilter.values : [];
-    const needle = foldSearchText(optionQuery).trim();
-    const visibleOptions = needle
-      ? options.filter((option) => selected.includes(option.value) || foldSearchText(option.value === EMPTY_FILTER_VALUE ? t('projectSearch.emptyValue') : option.value).includes(needle))
-      : options;
-    const toggle = (value) => {
-      const next = selected.includes(value) ? selected.filter((entry) => entry !== value) : [...selected, value];
-      onChange({ values: next });
+  useEffect(() => {
+    if (!anchor) {
+      return undefined;
+    }
+    const place = () => {
+      const rect = anchor.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        onClose({ restoreFocus: false });
+        return;
+      }
+      const width = Math.min(320, window.innerWidth - 16);
+      const maxHeight = window.innerHeight - 16;
+      const height = Math.min(popoverRef.current?.offsetHeight || 0, maxHeight);
+      // Sous l'en-tête s'il y a la place, sinon au-dessus, sinon collé en haut de l'écran.
+      const top = window.innerHeight - rect.bottom - 8 >= height
+        ? rect.bottom + 4
+        : Math.max(8, rect.top - height - 4);
+      setPosition({
+        top,
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+        width,
+        maxHeight
+      });
     };
-    return (
-      <fieldset className="space-y-1" data-testid={`project-search-filter-${column.id}`}>
-        <legend className="text-sm font-medium text-gray-700">{label}</legend>
-        {options.length > FILTER_SEARCH_THRESHOLD && (
-          <input
-            type="search"
-            value={optionQuery}
-            onChange={(event) => setOptionQuery(event.target.value)}
-            placeholder={t('projectSearch.filters.searchValues', { count: options.length })}
-            aria-label={t('projectSearch.filters.searchValuesAria', { name: label })}
-            className={INPUT_CLASS}
-          />
-        )}
-        {options.length === 0 ? (
-          <p className="text-xs text-gray-500">{t('projectSearch.filters.noValue')}</p>
-        ) : visibleOptions.length === 0 ? (
-          <p className="text-xs text-gray-500">{t('projectSearch.filters.noMatchingValue')}</p>
-        ) : (
-          <ul className="max-h-48 space-y-1 overflow-y-auto pr-1">
-            {visibleOptions.map((option) => {
-              const optionId = `${id}-${option.value}`;
-              return (
-                <li key={option.value}>
-                  <label htmlFor={optionId} className="flex items-center gap-2 text-sm text-gray-700">
-                    <input id={optionId} type="checkbox" checked={selected.includes(option.value)} onChange={() => toggle(option.value)} className="h-4 w-4 rounded border-gray-300 text-blue-600" />
-                    <span className="min-w-0 flex-1 truncate">{option.value === EMPTY_FILTER_VALUE ? t('projectSearch.emptyValue') : option.value}</span>
-                    <span className="text-xs text-gray-500">{formatProjectSearchNumber(option.count, language)}</span>
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </fieldset>
-    );
-  }
+    place();
+    const resizeObserver = typeof ResizeObserver === 'function' && popoverRef.current
+      ? new ResizeObserver(() => place())
+      : null;
+    resizeObserver?.observe(popoverRef.current);
+    const focusTimer = setTimeout(() => {
+      popoverRef.current?.querySelector('input, button')?.focus({ preventScroll: true });
+    }, 0);
+    const handlePointer = (event) => {
+      if (!popoverRef.current?.contains(event.target) && !anchor.contains(event.target)) {
+        onClose({ restoreFocus: false });
+      }
+    };
+    const handleScroll = (event) => {
+      if (!popoverRef.current?.contains(event.target)) {
+        place();
+      }
+    };
+    document.addEventListener('mousedown', handlePointer, true);
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', place);
+    return () => {
+      clearTimeout(focusTimer);
+      resizeObserver?.disconnect();
+      document.removeEventListener('mousedown', handlePointer, true);
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', place);
+    };
+  }, [anchor, onClose]);
 
-  if (kind === 'date' || kind === 'number') {
-    const [fromKey, toKey] = kind === 'date' ? ['from', 'to'] : ['min', 'max'];
-    const type = kind === 'date' ? 'date' : 'number';
-    return (
-      <fieldset className="space-y-1" data-testid={`project-search-filter-${column.id}`}>
-        <legend className="text-sm font-medium text-gray-700">{label}</legend>
-        <div className="grid grid-cols-2 gap-2">
-          <label htmlFor={`${id}-from`} className="space-y-1">
-            <span className="block text-xs text-gray-600">{t(kind === 'date' ? 'projectSearch.filters.from' : 'projectSearch.filters.min')}</span>
-            <input id={`${id}-from`} type={type} step="any" value={safeFilter[fromKey] || ''} onChange={(event) => onChange({ ...safeFilter, [fromKey]: event.target.value })} className={INPUT_CLASS} />
-          </label>
-          <label htmlFor={`${id}-to`} className="space-y-1">
-            <span className="block text-xs text-gray-600">{t(kind === 'date' ? 'projectSearch.filters.to' : 'projectSearch.filters.max')}</span>
-            <input id={`${id}-to`} type={type} step="any" value={safeFilter[toKey] || ''} onChange={(event) => onChange({ ...safeFilter, [toKey]: event.target.value })} className={INPUT_CLASS} />
-          </label>
-        </div>
-      </fieldset>
-    );
-  }
-
+  const isSaved = Boolean(savedFilter) && areProjectSearchFiltersEqual(filter, savedFilter);
+  const canSave = Boolean(filter) && !isSaved && countActiveFilters({ [column.id]: filter }) > 0;
   return (
-    <label htmlFor={id} className="block space-y-1" data-testid={`project-search-filter-${column.id}`}>
-      <span className="block text-sm font-medium text-gray-700">{label}</span>
-      <input id={id} type="text" value={safeFilter.contains || ''} onChange={(event) => onChange({ contains: event.target.value })} placeholder={t('projectSearch.filters.containsPlaceholder')} className={INPUT_CLASS} />
-    </label>
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-label={t('projectSearch.filters.popoverTitle', { name: label })}
+      className="fixed z-50 space-y-3 overflow-y-auto rounded-xl border border-gray-200 bg-white p-3 shadow-xl"
+      style={position
+        ? { top: position.top, left: position.left, width: position.width, maxHeight: position.maxHeight }
+        : { top: 0, left: 0, width: 320, visibility: 'hidden' }}
+      data-testid={`project-search-header-filter-popover-${column.id}`}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented) {
+          event.preventDefault();
+          onClose({ restoreFocus: true });
+        }
+      }}
+    >
+      <p className="text-sm font-semibold text-gray-800">{t('projectSearch.filters.popoverTitle', { name: label })}</p>
+      <ColumnFilter
+        column={column}
+        kind={kind}
+        rows={rows}
+        filter={filter}
+        label={label}
+        hideLegend
+        idPrefix="project-search-header-filter"
+        onChange={onChange}
+      />
+      {isSaved && <p className="text-xs text-gray-500">{t('projectSearch.filters.savedInConfig')}</p>}
+      <div className="flex flex-wrap justify-end gap-2 border-t border-gray-100 pt-2">
+        <button type="button" className={buttonClass('ghost', 'sm')} onClick={onClear} disabled={!filter}>
+          {t('projectSearch.filters.clearColumn')}
+        </button>
+        <button type="button" className={buttonClass('secondary', 'sm')} onClick={onSave} disabled={!canSave}>
+          {t('projectSearch.filters.saveToConfig')}
+        </button>
+        <button type="button" className={buttonClass('primary', 'sm')} onClick={() => onClose({ restoreFocus: true })}>
+          {t('projectSearch.filters.close')}
+        </button>
+      </div>
+    </div>
   );
 };
 
@@ -175,6 +198,7 @@ export const BackOfficeProjectSearch = ({
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [isFiltersOpen, setIsFiltersOpen] = useState(false);
   const [isConfigOpen, setIsConfigOpen] = useState(false);
+  const [headerFilter, setHeaderFilter] = useState(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [personal, setPersonal] = useState({ status: 'loading', config: null, storage: 'local', reason: '' });
   const [adminNotice, setAdminNotice] = useState('');
@@ -228,19 +252,54 @@ export const BackOfficeProjectSearch = ({
     }, SAVE_DEBOUNCE_MS);
   }, [configQueueRef, currentUserEmail]);
 
+  // Les filtres enregistrés de la configuration s'appliquent à l'ouverture ; ensuite, le tableau
+  // a ses propres filtres, qu'on peut retirer ou changer le temps d'une consultation. Changer un
+  // filtre enregistré (dans « Personnaliser le tableau ») change aussi celui du tableau.
+  const savedFilters = useMemo(() => config.filters || {}, [config.filters]);
+  const filtersSeededRef = useRef(false);
+  useEffect(() => {
+    if (personal.status !== 'ready' || filtersSeededRef.current) {
+      return;
+    }
+    filtersSeededRef.current = true;
+    setFilters(config.filters || {});
+  }, [config.filters, personal.status]);
+
+  const applySavedFilterChanges = useCallback((previousSaved, nextSaved) => {
+    const keys = new Set([...Object.keys(previousSaved || {}), ...Object.keys(nextSaved || {})]);
+    const changed = Array.from(keys).filter((key) => !areProjectSearchFiltersEqual(previousSaved?.[key], nextSaved?.[key]));
+    if (changed.length === 0) {
+      return;
+    }
+    setFilters((previous) => {
+      const next = { ...previous };
+      changed.forEach((key) => {
+        if (nextSaved?.[key]) {
+          next[key] = nextSaved[key];
+        } else {
+          delete next[key];
+        }
+      });
+      return next;
+    });
+  }, []);
+
   const handleConfigChange = useCallback((next) => {
     const normalized = normalizeProjectSearchConfig(next);
     if (!normalized) {
       return;
     }
+    applySavedFilterChanges(config.filters, normalized.filters);
     setPersonal((previous) => ({ ...previous, config: normalized }));
     persistPersonal(normalized);
-  }, [persistPersonal]);
+  }, [applySavedFilterChanges, config.filters, persistPersonal]);
 
   const handleResetConfig = useCallback(() => {
+    const fallback = resolveProjectSearchConfig({ personal: null, adminDefault: projectSearchDefaults, questions, labels: defaultLabels });
+    setFilters(fallback.filters || {});
     setPersonal((previous) => ({ ...previous, config: null }));
     persistPersonal(null);
-  }, [persistPersonal]);
+  }, [defaultLabels, persistPersonal, projectSearchDefaults, questions]);
 
   const questionById = useMemo(() => new Map((Array.isArray(questions) ? questions : []).map((question) => [String(question.id), question])), [questions]);
 
@@ -310,14 +369,33 @@ export const BackOfficeProjectSearch = ({
         const high = filter.to ? formatProjectSearchDate(filter.to, language) : filter.max;
         value = low && high ? `${low} – ${high}` : low ? `≥ ${low}` : `≤ ${high}`;
       }
-      return { columnId, label: getColumnLabel(column), value };
+      return { columnId, label: getColumnLabel(column), value, isSaved: areProjectSearchFiltersEqual(filter, savedFilters[columnId]) };
     })
-    .filter(Boolean), [filterColumns, filters, getColumnLabel, language, t]);
+    .filter(Boolean), [filterColumns, filters, getColumnLabel, language, savedFilters, t]);
   const removeFilter = (columnId) => setFilters((previous) => {
     const next = { ...previous };
     delete next[columnId];
     return next;
   });
+  const setColumnFilter = (columnId, filter) => setFilters((previous) => ({ ...previous, [columnId]: filter }));
+  const saveColumnFilter = (columnId) => {
+    const filter = filters[columnId];
+    if (filter) {
+      handleConfigChange({ ...config, filters: { ...savedFilters, [columnId]: filter } });
+    }
+  };
+  const hasSavedFilters = Object.keys(savedFilters).length > 0;
+  const differsFromSaved = listActiveFilterIds(filters).length !== Object.keys(savedFilters).length
+    || Object.keys(savedFilters).some((columnId) => !areProjectSearchFiltersEqual(filters[columnId], savedFilters[columnId]));
+  const closeHeaderFilter = useCallback(({ restoreFocus = false } = {}) => {
+    setHeaderFilter((current) => {
+      if (current && restoreFocus) {
+        setTimeout(() => current.anchor?.focus(), 0);
+      }
+      return null;
+    });
+  }, []);
+  const getFilterKind = (column) => (column.kind === 'builtin' ? BUILTIN_COLUMNS[column.builtinId].kind : getColumnKind(column, questions));
 
   const allVisibleSelected = sortedRows.length > 0 && sortedRows.every((row) => selectedIds.has(row.id));
   const someVisibleSelected = sortedRows.some((row) => selectedIds.has(row.id));
@@ -528,11 +606,11 @@ export const BackOfficeProjectSearch = ({
               <ColumnFilter
                 key={column.id}
                 column={column}
-                kind={column.kind === 'builtin' ? BUILTIN_COLUMNS[column.builtinId].kind : getColumnKind(column, questions)}
+                kind={getFilterKind(column)}
                 rows={rows}
                 filter={filters[column.id]}
                 label={getColumnLabel(column)}
-                onChange={(next) => setFilters((previous) => ({ ...previous, [column.id]: next }))}
+                onChange={(next) => setColumnFilter(column.id, next)}
               />
             ))}
           </div>
@@ -546,6 +624,7 @@ export const BackOfficeProjectSearch = ({
             <span key={chip.columnId} className="inline-flex max-w-full items-center gap-1 rounded-full border border-blue-200 bg-blue-50 py-0.5 pl-3 pr-1 text-sm text-blue-900">
               <span className="min-w-0 truncate" title={`${chip.label} : ${chip.value}`}>
                 <span className="font-medium">{chip.label}</span> : {chip.value}
+                {chip.isSaved && <span className="ml-1 text-xs text-blue-700" data-testid={`project-search-filter-saved-${chip.columnId}`}>({t('projectSearch.filters.savedTag')})</span>}
               </span>
               <button
                 type="button"
@@ -562,11 +641,18 @@ export const BackOfficeProjectSearch = ({
           </button>
         </div>
       )}
+      {hasSavedFilters && differsFromSaved && (
+        <button type="button" className={buttonClass('ghost', 'sm')} onClick={() => setFilters(savedFilters)} data-testid="project-search-restore-saved-filters">
+          <Filter className="h-4 w-4" />
+          {t('projectSearch.filters.restoreSaved')}
+        </button>
+      )}
 
       <ProjectSearchConfigEditor
         isOpen={isConfigOpen}
         onClose={() => setIsConfigOpen(false)}
         config={config}
+        rows={rows}
         questions={questions}
         currencies={currencies}
         getColumnLabel={getColumnLabel}
@@ -635,9 +721,9 @@ export const BackOfficeProjectSearch = ({
             </button>
           )}
         </div>
-        {sortedRows.length === 0 ? (
+        {rows.length === 0 ? (
           <p className="rounded-lg border border-dashed border-gray-300 p-6 text-center text-sm text-gray-500" data-testid="project-search-empty">
-            {rows.length === 0 ? t('projectSearch.table.noProjects') : t('projectSearch.table.noResults')}
+            {t('projectSearch.table.noProjects')}
           </p>
         ) : (
           <div className="max-h-[75vh] overflow-auto rounded-xl border border-gray-200 bg-white shadow-sm" data-testid="project-search-table-scroll">
@@ -649,6 +735,7 @@ export const BackOfficeProjectSearch = ({
                       ref={headerCheckboxRef}
                       type="checkbox"
                       checked={allVisibleSelected}
+                      disabled={sortedRows.length === 0}
                       onChange={toggleAllVisible}
                       aria-label={t('projectSearch.table.selectAll', { count: sortedRows.length })}
                       className="h-4 w-4 rounded border-gray-300 text-blue-600"
@@ -656,6 +743,9 @@ export const BackOfficeProjectSearch = ({
                   </th>
                   {config.columns.map((column) => {
                     const isSorted = sort.columnId === column.id;
+                    const label = getColumnLabel(column);
+                    const isFiltered = countActiveFilters({ [column.id]: filters[column.id] }) > 0;
+                    const isFilterOpen = headerFilter?.columnId === column.id;
                     return (
                       <th
                         key={column.id}
@@ -663,10 +753,27 @@ export const BackOfficeProjectSearch = ({
                         aria-sort={isSorted ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
                         className="px-3 py-2 text-left font-semibold text-gray-700"
                       >
-                        <button type="button" onClick={() => toggleSort(column.id)} className="inline-flex items-center gap-1 whitespace-nowrap hover:text-blue-700">
-                          {getColumnLabel(column)}
-                          <span aria-hidden="true" className="text-xs text-gray-400">{isSorted ? (sort.direction === 'asc' ? '▲' : '▼') : '↕'}</span>
-                        </button>
+                        <span className="inline-flex items-center gap-1">
+                          <button type="button" onClick={() => toggleSort(column.id)} className="inline-flex items-center gap-1 whitespace-nowrap hover:text-blue-700">
+                            {label}
+                            <span aria-hidden="true" className="text-xs text-gray-400">{isSorted ? (sort.direction === 'asc' ? '▲' : '▼') : '↕'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`rounded-lg p-1 ${isFiltered ? 'bg-blue-100 text-blue-700' : 'text-gray-400 hover:bg-gray-100 hover:text-gray-700'}`}
+                            aria-label={isFiltered ? t('projectSearch.filters.columnFilterActive', { name: label }) : t('projectSearch.filters.columnFilter', { name: label })}
+                            aria-haspopup="dialog"
+                            aria-expanded={isFilterOpen}
+                            data-filter-active={isFiltered ? 'true' : 'false'}
+                            data-testid={`project-search-header-filter-button-${column.id}`}
+                            onClick={(event) => {
+                              const anchor = event.currentTarget;
+                              setHeaderFilter((current) => (current?.columnId === column.id ? null : { columnId: column.id, anchor }));
+                            }}
+                          >
+                            <Filter className="h-3.5 w-3.5" />
+                          </button>
+                        </span>
                       </th>
                     );
                   })}
@@ -676,6 +783,13 @@ export const BackOfficeProjectSearch = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
+                {sortedRows.length === 0 && (
+                  <tr>
+                    <td colSpan={config.columns.length + 2} className="p-6 text-center text-sm text-gray-500" data-testid="project-search-empty">
+                      {t('projectSearch.table.noResults')}
+                    </td>
+                  </tr>
+                )}
                 {sortedRows.slice(0, visibleCount).map((row) => {
                   const isSelected = selectedIds.has(row.id);
                   const isCancelled = row.project.status === 'cancelled';
@@ -722,6 +836,27 @@ export const BackOfficeProjectSearch = ({
             </table>
           </div>
         )}
+        {headerFilter && (() => {
+          const column = config.columns.find((entry) => entry.id === headerFilter.columnId);
+          if (!column) {
+            return null;
+          }
+          return (
+            <HeaderFilterPopover
+              anchor={headerFilter.anchor}
+              column={column}
+              kind={getFilterKind(column)}
+              rows={rows}
+              filter={filters[column.id]}
+              savedFilter={savedFilters[column.id]}
+              label={getColumnLabel(column)}
+              onChange={(next) => setColumnFilter(column.id, next)}
+              onClear={() => removeFilter(column.id)}
+              onSave={() => saveColumnFilter(column.id)}
+              onClose={closeHeaderFilter}
+            />
+          );
+        })()}
         {sortedRows.length > visibleCount && (
           <button type="button" className={buttonClass('secondary', 'sm')} onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>
             {t('projectSearch.table.showMore', { shown: visibleCount, total: sortedRows.length })}

@@ -307,3 +307,39 @@ test('un montant ajouté à une colonne sans unité lui donne la sienne', () => 
   const text = addColumnSource(empty, questions.find((question) => question.id === 'q10'));
   assert.equal(text.unit, '');
 });
+
+test('filtres enregistrés : gardés pour les colonnes affichées, vides écartés, saisie en cours préservée', async () => {
+  const {
+    normalizeProjectSearchConfig: normalize,
+    normalizeProjectSearchFilter,
+    areProjectSearchFiltersEqual,
+    filterProjectSearchRows: filterRows
+  } = await import('../src/utils/projectSearch.js');
+  const config = normalize({
+    columns: [{ kind: 'builtin', builtinId: 'status' }, { kind: 'builtin', builtinId: 'owner' }],
+    filters: {
+      'builtin-status': { values: ['Brouillon', 'Brouillon', ''] },
+      'builtin-owner': { contains: '  ' },
+      'builtin-verdict': { values: ['x'] },
+      unknown: { contains: 'a' }
+    }
+  });
+  assert.deepEqual(config.filters, { 'builtin-status': { values: ['Brouillon'] } });
+  assert.deepEqual(normalize({ columns: [{ kind: 'builtin', builtinId: 'status' }] }).filters, {});
+
+  assert.deepEqual(normalizeProjectSearchFilter({ min: '1,', max: 'abc', from: '2026-01-01', to: 'hier', contains: 'a b ' }), {
+    from: '2026-01-01',
+    min: '1,',
+    contains: 'a b '
+  });
+  assert.equal(normalizeProjectSearchFilter({ values: [] }), null);
+  assert.equal(areProjectSearchFiltersEqual({ values: ['a'] }, { values: ['a'], contains: '' }), true);
+  assert.equal(areProjectSearchFiltersEqual({ values: ['a'] }, null), false);
+
+  const rows = [
+    { id: '1', haystack: '', cells: { n: { values: [], number: 5, display: '5', date: '' } } },
+    { id: '2', haystack: '', cells: { n: { values: [], number: 50, display: '50', date: '' } } }
+  ];
+  const columns = [{ id: 'n', kind: 'custom', sources: [], merge: 'first', unit: '' }];
+  assert.equal(filterRows(rows, { filters: { n: { min: '1,' } }, columns }).length, 2);
+});

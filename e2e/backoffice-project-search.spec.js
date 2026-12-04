@@ -187,3 +187,73 @@ test('une colonne de montants prend une unité d’office, et l’absence d’un
   await expect(page.getByTestId('project-search-kpi-sum')).toHaveText('123 K€');
   await expect(page.getByTestId('project-search-kpi-mixed-units')).toHaveCount(0);
 });
+
+test('l’expert filtre depuis l’en-tête d’une colonne et enregistre des filtres dans sa configuration', async ({ page }) => {
+  const errors = collectConsoleErrors(page);
+  await gotoHome(page);
+  await grantAdminAccess(page);
+  await openProjectSearch(page);
+  await expect(rows(page)).toHaveCount(5);
+
+  // Au niveau du tableau : le filtre s'ouvre depuis l'en-tête de la colonne.
+  const statusFilterButton = page.getByTestId('project-search-header-filter-button-builtin-status');
+  await statusFilterButton.click();
+  const popover = page.getByTestId('project-search-header-filter-popover-builtin-status');
+  await expect(popover).toBeVisible();
+  await popover.getByLabel('Brouillon').check();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(statusFilterButton).toHaveAttribute('data-filter-active', 'true');
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+  await expect(statusFilterButton).toBeFocused();
+  const activeFilters = page.getByTestId('project-search-active-filters');
+  await expect(activeFilters).toContainText('Statut : Brouillon');
+  await expect(page.getByTestId('project-search-filter-saved-builtin-status')).toHaveCount(0);
+
+  // Un filtre qui ne laisse aucun projet garde l'en-tête du tableau, pour pouvoir le corriger.
+  await page.getByLabel('Mots-clés').fill('impact');
+  await expect(page.getByTestId('project-search-empty')).toBeVisible();
+  await expect(statusFilterButton).toBeVisible();
+  await page.getByLabel('Mots-clés').fill('');
+
+  // Enregistré dans la configuration depuis le tableau.
+  await statusFilterButton.click();
+  await popover.getByRole('button', { name: 'Enregistrer dans ma configuration' }).click();
+  await expect(popover).toContainText('enregistré dans votre configuration');
+  await popover.getByRole('button', { name: 'Fermer' }).click();
+  await expect(page.getByTestId('project-search-filter-saved-builtin-status')).toBeVisible();
+
+  // Retiré le temps d'une consultation, il se rétablit d'un clic.
+  await activeFilters.getByRole('button', { name: 'Retirer le filtre « Statut »' }).click();
+  await expect(rows(page)).toHaveCount(5);
+  await page.getByTestId('project-search-restore-saved-filters').click();
+  await expect(rows(page)).toHaveCount(1);
+
+  // Dans « Personnaliser le tableau » : le filtre enregistré de la colonne se modifie.
+  await page.getByRole('button', { name: 'Personnaliser le tableau' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Personnaliser le tableau' });
+  const statusColumn = drawer.getByTestId('project-search-config-column').filter({ hasText: 'Statut' }).first();
+  await expect(drawer.getByTestId('project-search-config-filtered-builtin-status')).toBeVisible();
+  await statusColumn.getByRole('button', { name: /Modifier la colonne/ }).click();
+  const savedFilter = drawer.getByTestId('project-search-config-filter-builtin-status');
+  await expect(savedFilter.getByLabel('Brouillon')).toBeChecked();
+  await savedFilter.getByLabel('Brouillon').uncheck();
+  await savedFilter.getByLabel('Envoyé à la compliance').check();
+  // Un filtre enregistré sur une autre colonne, choisi dans la configuration seulement.
+  const ownerColumn = drawer.getByTestId('project-search-config-column').filter({ hasText: 'Porteur du projet' }).first();
+  await ownerColumn.getByRole('button', { name: /Modifier la colonne/ }).click();
+  await drawer.getByTestId('project-search-config-filter-builtin-owner').getByLabel('Chef Projet').check();
+  await drawer.getByRole('button', { name: 'Terminé' }).click();
+  await expect(rows(page)).toHaveCount(4);
+  await expect(page.getByTestId('project-search-header-filter-button-builtin-owner')).toHaveAttribute('data-filter-active', 'true');
+
+  // Les filtres enregistrés s'appliquent à la prochaine ouverture.
+  await expect.poll(() => page.evaluate(() => window.localStorage.getItem('complianceNavigatorProjectSearchConfig') || '')).toContain('builtin-owner');
+  await page.reload();
+  await page.getByRole('button', { name: /Accéder au Back-office/ }).click();
+  await openProjectSearch(page);
+  await expect(rows(page)).toHaveCount(4);
+  await expect(page.getByTestId('project-search-filter-saved-builtin-status')).toBeVisible();
+  await expect(page.getByTestId('project-search-filter-saved-builtin-owner')).toBeVisible();
+  expect(errors).toEqual([]);
+});

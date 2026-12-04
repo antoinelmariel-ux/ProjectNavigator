@@ -297,6 +297,16 @@ strings in `src/i18n/dictionaries/projectSearch/*.js`, e2e `e2e/backoffice-proje
   (`complianceNavigatorProjectSearchConfig`); writes go through `projectSearchConfigQueueRef`. The
   admin default is `projectSearchDefaults` in `settings.json` (`SETTINGS_KEYS`), offered by anyone
   with full back-office rights.
+- **Filters live at two levels.** Each column header carries a filter button (`project-search-header-filter-button-<columnId>`)
+  opening a non-modal popover (`HeaderFilterPopover`: `fixed`, follows its header on scroll, below or above it,
+  Échap/click outside closes, focus back to the button) — the same `ColumnFilter` (`ProjectSearchColumnFilter.jsx`,
+  `idPrefix` keeps the three copies' ids apart) as the « Filtres » panel. A filter can also be **saved in the config**
+  (`config.filters`, `normalizeProjectSearchFilters`: displayed columns only, empty ones dropped, typed min/max/contains
+  kept as text so a keystroke is never eaten), from the popover (« Enregistrer dans ma configuration ») or from the
+  column's settings in the drawer. Saved filters seed the table's filters once the personal config is loaded; afterwards
+  the table's filters are session state (a chip can be removed, « Rétablir mes filtres enregistrés » brings them back),
+  and editing a saved filter updates the table's filter of that column. The table keeps its header when the filters leave
+  no row, so a header filter can be corrected.
 - **Search** = every word, accent/case-insensitive, over every formatted answer (option labels
   included), name, owner/co-owners and cell values. Filters are per column kind (enum values with
   « Non renseigné », date range, number range, contains). Charts and the two KPI tiles use the ticked

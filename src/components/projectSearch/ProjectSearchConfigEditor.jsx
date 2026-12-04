@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from '../../react.js';
 import { useTranslation } from '../../i18n/LanguageContext.jsx';
-import { AlertTriangle, ArrowDown, ArrowUp, Close, Edit, Plus, Search, Trash2 } from '../icons.js';
+import { AlertTriangle, ArrowDown, ArrowUp, Close, Edit, Filter, Plus, Search, Trash2 } from '../icons.js';
+import { ColumnFilter } from './ProjectSearchColumnFilter.jsx';
 import { buttonClass } from '../../utils/buttonStyles.js';
 import { useReorderFeedback } from '../../hooks/useReorderFeedback.js';
 import { useModalDialog } from '../../hooks/useModalDialog.js';
 import {
+  BUILTIN_COLUMNS,
   BUILTIN_COLUMN_IDS,
   MAX_COLUMN_SOURCES,
   MAX_PROJECT_SEARCH_COLUMNS,
@@ -222,6 +224,7 @@ export const ProjectSearchConfigEditor = ({
   isOpen,
   onClose,
   config,
+  rows = [],
   questions,
   currencies,
   getColumnLabel,
@@ -278,11 +281,22 @@ export const ProjectSearchConfigEditor = ({
     return null;
   }
 
+  const savedFilters = config.filters || {};
+  const updateSavedFilter = (columnId, filter) => {
+    const next = { ...savedFilters };
+    if (filter) {
+      next[columnId] = filter;
+    } else {
+      delete next[columnId];
+    }
+    onChange({ ...config, filters: next });
+  };
   const updateColumns = (columns) => {
     const ids = new Set(columns.map((column) => column.id));
     onChange({
       ...config,
       columns,
+      filters: Object.fromEntries(Object.entries(savedFilters).filter(([columnId]) => ids.has(columnId))),
       kpiColumnId: ids.has(config.kpiColumnId) ? config.kpiColumnId : '',
       charts: config.charts.filter((chart) => ids.has(chart.groupBy) || chart.groupBy.startsWith('builtin-'))
         .map((chart) => (chart.measure !== 'count' && !ids.has(chart.measureColumnId) ? { ...chart, measure: 'count', measureColumnId: '' } : chart))
@@ -390,7 +404,15 @@ export const ProjectSearchConfigEditor = ({
                         onClick={() => setExpandedId(isExpanded ? '' : column.id)}
                       >
                         <span className="block truncate text-sm font-medium text-gray-800">{name}</span>
-                        <span className="block truncate text-xs text-gray-500">{describeColumn(column)}</span>
+                        <span className="flex items-center gap-1 truncate text-xs text-gray-500">
+                          <span className="truncate">{describeColumn(column)}</span>
+                          {savedFilters[column.id] && (
+                            <span className="inline-flex shrink-0 items-center gap-0.5 text-blue-700" data-testid={`project-search-config-filtered-${column.id}`}>
+                              · <Filter className="h-3 w-3" aria-hidden="true" />
+                              {t('projectSearch.config.filteredSummary')}
+                            </span>
+                          )}
+                        </span>
                       </button>
                       {hasMissing && (
                         <span className="shrink-0 text-amber-600" title={t('projectSearch.config.columnNeedsAttention')}>
@@ -441,6 +463,28 @@ export const ProjectSearchConfigEditor = ({
                           />
                           <span className="block text-xs text-gray-500">{t('projectSearch.config.columnNameHint')}</span>
                         </label>
+                        <div className="space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-3" data-testid={`project-search-config-saved-filter-${column.id}`}>
+                          <p className="flex items-center gap-1 text-xs font-medium text-gray-700">
+                            <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+                            {t('projectSearch.config.savedFilterTitle')}
+                          </p>
+                          <ColumnFilter
+                            column={column}
+                            kind={column.kind === 'builtin' ? BUILTIN_COLUMNS[column.builtinId].kind : getColumnKind(column, questions)}
+                            rows={rows}
+                            filter={savedFilters[column.id]}
+                            label={`${t('projectSearch.config.savedFilterTitle')} : ${name}`}
+                            hideLegend
+                            idPrefix="project-search-config-filter"
+                            onChange={(next) => updateSavedFilter(column.id, next)}
+                          />
+                          <p className="text-xs text-gray-500">{t('projectSearch.config.savedFilterHint')}</p>
+                          {savedFilters[column.id] && (
+                            <button type="button" className={buttonClass('ghost', 'sm')} onClick={() => updateSavedFilter(column.id, null)}>
+                              {t('projectSearch.config.savedFilterClear')}
+                            </button>
+                          )}
+                        </div>
                         {column.kind === 'custom' && (
                           <CustomColumnSettings
                             column={column}
