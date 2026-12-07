@@ -114,11 +114,11 @@ test.describe('Prise en charge d’un projet par un membre d’équipe', () => {
 
     await expect(page.getByText('personne ne suit encore ce périmètre.')).toBeVisible();
 
-    await page.getByRole('button', { name: /Modifier le commentaire/ }).first().click();
+    await page.getByRole('button', { name: /Donner votre avis|Modifier l’avis/ }).first().click();
     await page.locator('select[id^="compliance-status-"]').first().selectOption('pending_information');
     await page.locator('[id^="compliance-comment-"][contenteditable="true"]').first().click();
     await page.keyboard.type('Merci de préciser le circuit de diffusion.');
-    await page.getByRole('button', { name: 'Enregistrer le commentaire' }).click();
+    await page.getByRole('button', { name: 'Enregistrer l’avis' }).click();
     await page.waitForTimeout(600);
 
     const claim = await readStoredClaim(page);

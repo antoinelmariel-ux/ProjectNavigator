@@ -30,11 +30,11 @@ async function registerEditAfterSend(page) {
 
 async function giveOpinionThenReload(page, comment) {
   await openTriggeredProjectAndExpandTeam(page, 'Contrôle pub');
-  await page.getByRole('button', { name: /Modifier le commentaire/ }).first().click();
+  await page.getByRole('button', { name: /Donner votre avis|Modifier l’avis/ }).first().click();
   await page.locator('[id^="compliance-status-"]').first().selectOption('validated');
   await page.locator('[id^="compliance-comment-"][contenteditable="true"]').first().click();
   await page.keyboard.type(comment);
-  await page.getByRole('button', { name: 'Enregistrer le commentaire' }).click();
+  await page.getByRole('button', { name: 'Enregistrer l’avis' }).click();
   await expect.poll(() => readStoredState(page).then((parsed) => (
     parsed.projects?.some((entry) => entry?.answers?.__compliance_team_comments__?.teams?.controle_pub?.status === 'validated')
   ))).toBe(true);
@@ -96,11 +96,11 @@ test('un projet inchangé depuis les avis ne réclame aucune confirmation aux ex
   await goToProjectsHome(page);
 
   await openTriggeredProjectAndExpandTeam(page, 'Contrôle pub');
-  await page.getByRole('button', { name: /Modifier le commentaire/ }).first().click();
+  await page.getByRole('button', { name: /Donner votre avis|Modifier l’avis/ }).first().click();
   await page.locator('[id^="compliance-status-"]').first().selectOption('validated');
   await page.locator('[id^="compliance-comment-"][contenteditable="true"]').first().click();
   await page.keyboard.type('RAS.');
-  await page.getByRole('button', { name: 'Enregistrer le commentaire' }).click();
+  await page.getByRole('button', { name: 'Enregistrer l’avis' }).click();
 
   await page.getByRole('button', { name: 'Demander la confirmation finale' }).click();
 

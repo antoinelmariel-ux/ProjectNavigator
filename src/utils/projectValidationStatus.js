@@ -4,6 +4,7 @@ import { isPreliminarySubmission } from './submissionKind.js';
 import { isPerimeterReviewPending } from './perimeterReview.js';
 import { getDeferredPerimeters } from './stagedConsultation.js';
 import { getForcedCommitteeIds } from './committeeRequests.js';
+import { isMeetingPending } from './meetingRequests.js';
 
 export const COMPLIANCE_COMMENTS_KEY = '__compliance_team_comments__';
 
@@ -122,7 +123,11 @@ export const computeProjectValidationStatus = (project, options = {}) => {
     } else {
       status = perimeters.some((perimeter) => perimeter.reviewPending)
         ? PROJECT_VALIDATION_OUTDATED
-        : PROJECT_VALIDATION_VALIDATED;
+        // Un expert a demandé une réunion qui n'a pas encore eu lieu (meetingRequests.js) : son
+        // avis favorable tient toujours, mais le projet n'est pas « validé » avant d'en avoir parlé.
+        : isMeetingPending(project?.answers, { now: options.now ?? Date.now() })
+          ? PROJECT_VALIDATION_PENDING
+          : PROJECT_VALIDATION_VALIDATED;
     }
   }
 
@@ -133,6 +138,7 @@ export const computeProjectValidationStatus = (project, options = {}) => {
     rejectedCount,
     conditionalCount,
     deferredCount,
-    reviewPendingCount: perimeters.filter((perimeter) => perimeter.reviewPending).length
+    reviewPendingCount: perimeters.filter((perimeter) => perimeter.reviewPending).length,
+    meetingPending: isMeetingPending(project?.answers, { now: options.now ?? Date.now() })
   };
 };

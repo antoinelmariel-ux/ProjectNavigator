@@ -322,6 +322,12 @@ export default {
     sectionTitle: 'Request a committee',
     title: 'Committees you can request',
     requestButton: 'Request the {{name}} committee',
+    participantsLabel: '[[count|Participating expert|Participating experts]]:',
+    noParticipants: 'no member listed yet.',
+    roles: {
+      president: 'chair',
+      vicePresident: 'co-chair'
+    },
     withdrawButton: 'Cancel the request',
     withdrawConfirm: {
       title: 'Cancel the request for the {{name}} committee?',

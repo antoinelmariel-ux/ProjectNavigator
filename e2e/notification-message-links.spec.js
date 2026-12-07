@@ -91,11 +91,11 @@ test.describe('Mails d’échange : le texte en tête, et un lien vers le messag
     await handProjectToAnotherOwner(page);
     await openTriggeredProjectAndExpandTeam(page, 'Contrôle pub');
 
-    await page.getByRole('button', { name: /Modifier le commentaire/ }).first().click();
+    await page.getByRole('button', { name: /Donner votre avis|Modifier l’avis/ }).first().click();
     await page.locator('select[id^="compliance-status-"]').first().selectOption('validated_with_conditions');
     await page.locator('[id^="compliance-comment-"][contenteditable="true"]').first().click();
     await page.keyboard.type('Merci de préciser le budget détaillé.');
-    await page.getByRole('button', { name: 'Enregistrer le commentaire' }).click();
+    await page.getByRole('button', { name: 'Enregistrer l’avis' }).click();
 
     await expect.poll(async () => (await lastMailTo(page, OWNER_EMAIL))?.body || '').toContain('budget détaillé');
     const opinionMail = await lastMailTo(page, OWNER_EMAIL);

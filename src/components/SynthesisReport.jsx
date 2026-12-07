@@ -35,8 +35,13 @@ import {
   DEFAULT_COMMITTEE_ID,
   getRequestableValidationCommittees,
   getTriggeredValidationCommittees,
+  listCommitteeParticipants,
   normalizeValidationCommitteeConfig
 } from '../utils/validationCommittee.js';
+import { getDisplayNameFromEmail } from './committee/committeeFormat.js';
+import { MeetingRequestPanel } from './MeetingRequestPanel.jsx';
+import { ProjectHoldPanel } from './ProjectHoldPanel.jsx';
+import { getMeetingRequestedCommitteeIds, getMeetingRequestedTeamIds } from '../utils/meetingRequests.js';
 import { normalizeTeamContacts } from '../utils/teamContacts.js';
 import { resolveTeamRecipients } from '../utils/teamMemberRules.js';
 import {
@@ -713,7 +718,13 @@ export const SynthesisReport = ({
   onDeclareLaunch,
   onReintegrateInCommittee,
   onRequestCommittee,
-  onWithdrawCommitteeRequest
+  onWithdrawCommitteeRequest,
+  onRequestMeeting,
+  onRespondToMeeting,
+  onOrganizeMeeting,
+  onSetProjectHold,
+  onResumeProject,
+  onConfirmProjectActivity
 }) => {
   const { t, language } = useTranslation();
   const [isShowcaseFallbackOpen, setIsShowcaseFallbackOpen] = useState(false);
@@ -1226,6 +1237,32 @@ export const SynthesisReport = ({
     [analysis, answers, canManageCommitteeRequests, forcedCommitteeIds, normalizedValidationCommitteeConfig, relevantTeams]
   );
   const committeeRequests = useMemo(() => getCommitteeRequests(answers), [answers]);
+  const meetingRequestedTeamIds = useMemo(() => new Set(getMeetingRequestedTeamIds(answers)), [answers]);
+  const meetingRequestedCommitteeIds = useMemo(() => new Set(getMeetingRequestedCommitteeIds(answers)), [answers]);
+  const meetingTeamNamesById = useMemo(() => relevantTeams.reduce((acc, team) => {
+    if (team?.id) {
+      acc[team.id] = resolveLocalizedText(team.name, language) || team.id;
+    }
+    return acc;
+  }, {}), [language, relevantTeams]);
+  const meetingCommitteeNamesById = useMemo(() => triggeredValidationCommittees.reduce((acc, committee) => {
+    if (committee?.id) {
+      acc[committee.id] = committee.name || committee.id;
+    }
+    return acc;
+  }, {}), [triggeredValidationCommittees]);
+  const meetingExpertTeamIds = useMemo(
+    () => relevantTeams.map((team) => team?.id).filter((teamId) => complianceTeamIdsForUser.has(teamId)),
+    [complianceTeamIdsForUser, relevantTeams]
+  );
+  // Présidence comprise : l'application informe tous les participants d'un comité.
+  const meetingExpertCommitteeIds = useMemo(
+    () => (currentUserEmail ? triggeredValidationCommittees : [])
+      .filter((committee) => committee?.id && listCommitteeParticipants(committee)
+        .some((participant) => participant.email === currentUserEmail))
+      .map((committee) => committee.id),
+    [currentUserEmail, triggeredValidationCommittees]
+  );
   const handleWithdrawCommitteeRequest = useCallback(async (committee) => {
     if (typeof onWithdrawCommitteeRequest !== 'function') {
       return;
@@ -2906,6 +2943,16 @@ export const SynthesisReport = ({
           ce qu'il faut lire. Avant, l'action principale disparaissait dès qu'on descendait
           consulter ses risques. */}
       <div className="max-w-6xl mx-auto flex flex-col gap-4">
+        <ProjectHoldPanel
+          projectStatus={projectStatus}
+          answers={answers}
+          canManage={isProjectEditable && typeof onSetProjectHold === 'function'}
+          onSetHold={onSetProjectHold}
+          onResume={onResumeProject}
+          onConfirmActivity={onConfirmProjectActivity}
+          language={language}
+          t={t}
+        />
         {isProjectEditable && (
           <>
             {renderProjectSteps()}
@@ -3093,6 +3140,23 @@ export const SynthesisReport = ({
                   </span>
                 ))}
               </div>
+            )}
+            {projectStatus === 'submitted' && (
+              <MeetingRequestPanel
+                answers={answers}
+                currentUserEmail={currentUserEmail}
+                expertTeamIds={meetingExpertTeamIds}
+                expertCommitteeIds={meetingExpertCommitteeIds}
+                teamNamesById={meetingTeamNamesById}
+                committeeNamesById={meetingCommitteeNamesById}
+                canRequest={typeof onRequestMeeting === 'function'}
+                canOrganize={isProjectEditable && typeof onOrganizeMeeting === 'function'}
+                onRequest={onRequestMeeting}
+                onRespond={onRespondToMeeting}
+                onOrganize={onOrganizeMeeting}
+                language={language}
+                t={t}
+              />
             )}
             {isFirstWaveExpert && (
               <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900" role="status">
@@ -3310,6 +3374,14 @@ export const SynthesisReport = ({
                             data-testid={`team-news-badge-${team.id}`}
                           >
                             {t('synthesisReport.newBadge')}
+                          </span>
+                        )}
+                        {meetingRequestedTeamIds.has(team.id) && (
+                          <span
+                            className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800"
+                            data-testid={`team-meeting-badge-${team.id}`}
+                          >
+                            {t('synthesisReport.meeting.requestedBadge')}
                           </span>
                         )}
                         {isTeamDeferred ? (
@@ -3736,58 +3808,181 @@ export const SynthesisReport = ({
                               </p>
                             )}
 
-                            {!shouldShowOpinionCard && (
-                              <div className="rounded-xl border border-gray-200 bg-white p-3 text-sm text-gray-600">
-                                <p className="flex items-center gap-2 font-semibold text-gray-700">
-                                  <MessageSquare className="w-4 h-4 text-blue-600" />
-                                  {t('synthesisReport.exchangeInProgressTitle')}
-                                </p>
-                                <p className="mt-1 text-xs text-gray-500">
-                                  {t('synthesisReport.exchangeInProgressHint')}
-                                </p>
-                              </div>
-                            )}
-
                             {shouldShowOpinionCard && (
-                            <div id={`compliance-opinion-team-${team.id}`} className="rounded-xl border border-blue-200 bg-blue-50/60 p-3">
+                            <section
+                              id={`compliance-opinion-team-${team.id}`}
+                              aria-labelledby={`team-opinion-heading-${team.id}`}
+                              className="rounded-xl border border-blue-200 bg-blue-50/60 p-3"
+                              data-testid={`team-opinion-block-${team.id}`}
+                            >
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                                  <span className="flex items-center gap-1.5 font-semibold uppercase tracking-wide text-blue-700">
-                                    <CheckCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                                    {t('synthesisReport.validationOpinionLabel')}
-                                  </span>
-                                  <span className="text-blue-300">·</span>
-                                  {storedEntry.adminProxy ? (
-                                    <span
-                                      className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900"
-                                      data-testid={`admin-proxy-badge-${team.id}`}
-                                    >
-                                      <UserCircle className="w-3 h-3" />
-                                      {t('synthesisReport.adminRoleLabel')}
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-800">
-                                      <UserCircle className="w-3 h-3" />
-                                      {t('synthesisReport.expertRoleLabel')}
-                                    </span>
+                                  <h4
+                                    id={`team-opinion-heading-${team.id}`}
+                                    className="m-0 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-blue-700"
+                                  >
+                                    <CheckCircle className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+                                    {t('synthesisReport.opinionBlockTitle')}
+                                  </h4>
+                                  {hasExpertOpinion && (
+                                    <>
+                                  <span className="text-blue-300" aria-hidden="true">·</span>
+                                    {storedEntry.adminProxy ? (
+                                      <span
+                                        className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900"
+                                        data-testid={`admin-proxy-badge-${team.id}`}
+                                      >
+                                        <UserCircle className="w-3 h-3" />
+                                        {t('synthesisReport.adminRoleLabel')}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                                        <UserCircle className="w-3 h-3" />
+                                        {t('synthesisReport.expertRoleLabel')}
+                                      </span>
+                                    )}
+                                    </>
                                   )}
                                 </div>
                                 {canEditTeamComment && (
                                   <button
                                     type="button"
                                     onClick={() => toggleTeamCommentEditor(team.id)}
-                                    className={`inline-flex items-center justify-center w-6 h-6 flex-shrink-0 rounded-full border transition-colors ${
-                                      isCommentEditorOpen
-                                        ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
-                                        : 'border-blue-300 bg-white text-blue-700 hover:bg-blue-100'
-                                    }`}
-                                    aria-label={isCommentEditorOpen ? t('synthesisReport.closeToggle') : t('synthesisReport.editCommentToggle')}
-                                    title={isCommentEditorOpen ? t('synthesisReport.closeToggle') : t('synthesisReport.editCommentToggle')}
+                                    className={isCommentEditorOpen
+                                      ? 'rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50'
+                                      : hasExpertOpinion
+                                        ? 'rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100'
+                                        : 'rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700'}
+                                    aria-expanded={isCommentEditorOpen}
+                                    data-testid={`team-opinion-toggle-${team.id}`}
                                   >
-                                    <Edit className="w-3 h-3" />
+                                    {isCommentEditorOpen
+                                      ? t('synthesisReport.closeToggle')
+                                      : hasExpertOpinion
+                                        ? t('synthesisReport.editCommentToggle')
+                                        : t('synthesisReport.giveOpinionAction')}
                                   </button>
                                 )}
                               </div>
+                              {canEditTeamComment && isCommentEditorOpen ? (
+                              <div data-tour-id="synthesis-team-opinion">
+                                  <form
+                                    onSubmit={(event) =>
+                                      handleComplianceCommentSubmit({ event, targetId: team.id, targetType: 'team' })
+                                    }
+                                    className="mt-3 space-y-3"
+                                  >
+                                    {canBypassCompliancePerimeter && !complianceTeamIdsForUser.has(team.id) && (
+                                      <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="note">
+                                        {t('synthesisReport.adminProxyEditorNotice')}
+                                      </p>
+                                    )}
+                                    <p className="m-0 text-xs text-blue-900/80" data-testid={`team-opinion-editor-hint-${team.id}`}>
+                                      {t('synthesisReport.opinionEditorHint')}
+                                    </p>
+                                    <div>
+                                      <label className="block text-sm font-medium text-gray-700" htmlFor={`compliance-status-${team.id}`}>
+                                        {t('synthesisReport.statusFieldLabel')}
+                                      </label>
+                                      <select
+                                        id={`compliance-status-${team.id}`}
+                                        value={draftEntry.status}
+                                        onChange={(event) =>
+                                          handleComplianceCommentChange({
+                                            targetId: team.id,
+                                            targetType: 'team',
+                                            field: 'status',
+                                            value: event.target.value
+                                          })
+                                        }
+                                        className="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                                      >
+                                        <option value="">{t('synthesisReport.selectStatusOption')}</option>
+                                        {COMMENT_STATUS_OPTIONS.map((option) => (
+                                          <option key={`status-${team.id}-${option.value}`} value={option.value}>
+                                            {t(`synthesisReport.${option.labelKey}`)}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      {draftEntry.status === 'pending_information' && (
+                                        <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="note">
+                                          {t('synthesisReport.pendingInformationEditorHint')}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <div>
+                                      <label className="block text-sm font-medium text-gray-700" htmlFor={`compliance-comment-${team.id}`}>
+                                        {t('synthesisReport.commentFieldLabel')}
+                                      </label>
+                                      <RichTextEditor
+                                        id={`compliance-comment-${team.id}`}
+                                        compact
+                                        placeholder={t('synthesisReport.teamCommentPlaceholder')}
+                                        value={draftEntry.comment}
+                                        onChange={(value) =>
+                                          handleComplianceCommentChange({
+                                            targetId: team.id,
+                                            targetType: 'team',
+                                            field: 'comment',
+                                            value
+                                          })
+                                        }
+                                      />
+                                      <input
+                                        type="file"
+                                        multiple
+                                        className="mt-2 block w-full text-xs text-gray-600"
+                                        onChange={(event) => {
+                                          handleComplianceCommentFilesChange({
+                                            targetId: team.id,
+                                            targetType: 'team',
+                                            files: event.target.files
+                                          });
+                                          event.target.value = '';
+                                        }}
+                                      />
+                                      {normalizeCommentAttachments(draftEntry.attachments).length > 0 && (
+                                        <ul className="mt-2 space-y-1 text-xs">
+                                          {normalizeCommentAttachments(draftEntry.attachments).map((attachment) => (
+                                            <li key={attachment.id} className="flex items-center justify-between gap-2">
+                                              <a href={attachment.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
+                                                {attachment.name}
+                                              </a>
+                                              <button
+                                                type="button"
+                                                className="text-red-600"
+                                                onClick={() => handleComplianceCommentAttachmentRemove({ targetId: team.id, targetType: 'team', attachmentId: attachment.id })}
+                                              >{t('synthesisReport.removeButton')}</button>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                      <button
+                                        type="submit"
+                                        className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
+                                          canSaveComplianceComment && isDirty
+                                            ? 'bg-blue-600 text-white hover:bg-blue-700'
+                                            : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                                        }`}
+                                        disabled={!canSaveComplianceComment || !isDirty}
+                                      >
+                                        {t('synthesisReport.saveCommentButton')}
+                                      </button>
+                                      {uploadProgress !== null && (
+                                        <UploadProgressBar value={uploadProgress} label={t('synthesisReport.uploadingLabel')} />
+                                      )}
+                                      {feedbackMessage && (
+                                        <span className="text-xs font-medium text-emerald-700">
+                                          {feedbackMessage}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </form>
+                              </div>
+                              ) : (hasExpertOpinion || isAutoValidatedPerimeter) ? (
+                              <>
                               {(storedEntry.comment.trim().length > 0 || normalizeCommentAttachments(storedEntry.attachments).length > 0) ? (
                                 <>
                                   <p className="mt-2 text-sm text-gray-700 whitespace-pre-line">
@@ -3816,15 +4011,58 @@ export const SynthesisReport = ({
                                   })}
                                 </p>
                               )}
-                            </div>
+                              </>
+                              ) : (
+                                <p className="mt-2 text-sm text-gray-600">{t('synthesisReport.noOpinionYetForExpert')}</p>
+                              )}
+                              {!isCommentEditorOpen && reintegrableCommittees.length > 0 && canEditTeamComment && (
+                                <div className="mt-3 flex flex-wrap items-center gap-2">
+                                {canEditTeamComment && reintegrableCommittees.map((committee) => (
+                                  <button
+                                    key={`reintegrate-${team.id}-${committee.id}`}
+                                    type="button"
+                                    onClick={() => onReintegrateInCommittee(committee.id)}
+                                    className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 shadow-sm transition-colors hover:border-amber-300 hover:bg-amber-100"
+                                  >
+                                    {reintegrableCommittees.length > 1
+                                      ? t('synthesisReport.reintegrateInCommitteeNamed', { name: committee.name || committee.id })
+                                      : t('synthesisReport.reintegrateInCommittee')}
+                                  </button>
+                                ))}
+                                </div>
+                              )}
+                            </section>
                             )}
 
-                            {replyMessages.length > 0 && (
-                              <div className="space-y-2" data-tour-id="synthesis-team-thread">
-                                <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                                  <MessageSquare className="w-3.5 h-3.5" />
-                                  {t('synthesisReport.discussionThreadLabel')}
-                                </p>
+                            {(canReplyTeamThread || replyMessages.length > 0) && (
+                            <section
+                              aria-labelledby={`team-exchanges-heading-${team.id}`}
+                              className="rounded-xl border border-gray-200 bg-white p-3"
+                              data-testid={`team-exchanges-block-${team.id}`}
+                            >
+                              <h4
+                                id={`team-exchanges-heading-${team.id}`}
+                                className="m-0 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-gray-600"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                                {isExpertViewer && canEditTeamComment
+                                  ? t('synthesisReport.exchangesWithOwnerTitle')
+                                  : t('synthesisReport.exchangesWithTeamTitle', { team: teamDisplayName })}
+                                {replyMessages.length > 0 && (
+                                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-bold text-gray-600">
+                                    {replyMessages.length}
+                                  </span>
+                                )}
+                              </h4>
+                              <p className="mt-1 mb-0 text-xs text-gray-500">
+                                {isExpertViewer && canEditTeamComment
+                                  ? t('synthesisReport.exchangesExpertHint')
+                                  : hasExpertOpinion || isAutoValidatedPerimeter
+                                    ? t('synthesisReport.exchangesOwnerHint')
+                                    : t('synthesisReport.exchangeInProgressHint')}
+                              </p>
+                              {replyMessages.length > 0 && (
+                              <div className="mt-3" data-tour-id="synthesis-team-thread">
                                 <div className="space-y-2">
                                   {hiddenMessageCount > 0 && (
                                     <div className="flex items-center gap-3 text-xs text-gray-500">
@@ -3908,131 +4146,10 @@ export const SynthesisReport = ({
                                   })}
                                 </div>
                               </div>
-                            )}
-
-                            {canEditTeamComment && isCommentEditorOpen && (
-                              <div className="border-t border-gray-200 pt-3" data-tour-id="synthesis-team-opinion">
-                                <form
-                                  onSubmit={(event) =>
-                                    handleComplianceCommentSubmit({ event, targetId: team.id, targetType: 'team' })
-                                  }
-                                  className="mt-3 space-y-3"
-                                >
-                                  {canBypassCompliancePerimeter && !complianceTeamIdsForUser.has(team.id) && (
-                                    <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="note">
-                                      {t('synthesisReport.adminProxyEditorNotice')}
-                                    </p>
-                                  )}
-                                  <div>
-                                    <label className="block text-sm font-medium text-gray-700" htmlFor={`compliance-status-${team.id}`}>
-                                      {t('synthesisReport.statusFieldLabel')}
-                                    </label>
-                                    <select
-                                      id={`compliance-status-${team.id}`}
-                                      value={draftEntry.status}
-                                      onChange={(event) =>
-                                        handleComplianceCommentChange({
-                                          targetId: team.id,
-                                          targetType: 'team',
-                                          field: 'status',
-                                          value: event.target.value
-                                        })
-                                      }
-                                      className="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
-                                    >
-                                      <option value="">{t('synthesisReport.selectStatusOption')}</option>
-                                      {COMMENT_STATUS_OPTIONS.map((option) => (
-                                        <option key={`status-${team.id}-${option.value}`} value={option.value}>
-                                          {t(`synthesisReport.${option.labelKey}`)}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                  <div>
-                                    <label className="block text-sm font-medium text-gray-700" htmlFor={`compliance-comment-${team.id}`}>
-                                      {t('synthesisReport.commentFieldLabel')}
-                                    </label>
-                                    <RichTextEditor
-                                      id={`compliance-comment-${team.id}`}
-                                      compact
-                                      placeholder={t('synthesisReport.teamCommentPlaceholder')}
-                                      value={draftEntry.comment}
-                                      onChange={(value) =>
-                                        handleComplianceCommentChange({
-                                          targetId: team.id,
-                                          targetType: 'team',
-                                          field: 'comment',
-                                          value
-                                        })
-                                      }
-                                    />
-                                    <input
-                                      type="file"
-                                      multiple
-                                      className="mt-2 block w-full text-xs text-gray-600"
-                                      onChange={(event) => {
-                                        handleComplianceCommentFilesChange({
-                                          targetId: team.id,
-                                          targetType: 'team',
-                                          files: event.target.files
-                                        });
-                                        event.target.value = '';
-                                      }}
-                                    />
-                                    {normalizeCommentAttachments(draftEntry.attachments).length > 0 && (
-                                      <ul className="mt-2 space-y-1 text-xs">
-                                        {normalizeCommentAttachments(draftEntry.attachments).map((attachment) => (
-                                          <li key={attachment.id} className="flex items-center justify-between gap-2">
-                                            <a href={attachment.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
-                                              {attachment.name}
-                                            </a>
-                                            <button
-                                              type="button"
-                                              className="text-red-600"
-                                              onClick={() => handleComplianceCommentAttachmentRemove({ targetId: team.id, targetType: 'team', attachmentId: attachment.id })}
-                                            >{t('synthesisReport.removeButton')}</button>
-                                          </li>
-                                        ))}
-                                      </ul>
-                                    )}
-                                  </div>
-                                  <div className="flex items-center gap-3">
-                                    <button
-                                      type="submit"
-                                      className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
-                                        canSaveComplianceComment && isDirty
-                                          ? 'bg-blue-600 text-white hover:bg-blue-700'
-                                          : 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                                      }`}
-                                      disabled={!canSaveComplianceComment || !isDirty}
-                                    >
-                                      {t('synthesisReport.saveCommentButton')}
-                                    </button>
-                                    {uploadProgress !== null && (
-                                      <UploadProgressBar value={uploadProgress} label={t('synthesisReport.uploadingLabel')} />
-                                    )}
-                                    {feedbackMessage && (
-                                      <span className="text-xs font-medium text-emerald-700">
-                                        {feedbackMessage}
-                                      </span>
-                                    )}
-                                  </div>
-                                </form>
-                              </div>
-                            )}
-
-                            {canReplyTeamThread && (
-                              <div className="border-t border-gray-200 pt-3">
+                              )}
+                              {canReplyTeamThread && (
+                              <div className={replyMessages.length > 0 ? 'mt-3 border-t border-gray-100 pt-3' : 'mt-2'}>
                                 <div className="flex flex-wrap items-center gap-2">
-                                {isExpertViewer && canEditTeamComment && !isCommentEditorOpen && (
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleTeamCommentEditor(team.id)}
-                                    className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
-                                  >
-                                    {t('synthesisReport.giveOpinionAction')}
-                                  </button>
-                                )}
                                 {isReplyBoxOpen ? (
                                   <button
                                     type="button"
@@ -4053,18 +4170,6 @@ export const SynthesisReport = ({
                                     {composerPlaceholder}
                                   </button>
                                 )}
-                                {canEditTeamComment && reintegrableCommittees.map((committee) => (
-                                  <button
-                                    key={`reintegrate-${team.id}-${committee.id}`}
-                                    type="button"
-                                    onClick={() => onReintegrateInCommittee(committee.id)}
-                                    className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 shadow-sm transition-colors hover:border-amber-300 hover:bg-amber-100"
-                                  >
-                                    {reintegrableCommittees.length > 1
-                                      ? t('synthesisReport.reintegrateInCommitteeNamed', { name: committee.name || committee.id })
-                                      : t('synthesisReport.reintegrateInCommittee')}
-                                  </button>
-                                ))}
                                 </div>
                                 {isReplyBoxOpen && (
                                   <div className="mt-3">
@@ -4136,6 +4241,8 @@ export const SynthesisReport = ({
                                   </div>
                                 )}
                               </div>
+                              )}
+                            </section>
                             )}
                           </div>
                         )}
@@ -4414,19 +4521,49 @@ export const SynthesisReport = ({
                     >
                       <p className="font-medium">{t('committeeSessions.request.title')}</p>
                       <ul className="mt-3 space-y-2">
-                        {requestableCommittees.map((committee) => (
-                          <li key={`requestable-${committee.id}`} className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-semibold">{committee.name}</span>
-                            <button
-                              type="button"
-                              onClick={() => onRequestCommittee(committee.id)}
-                              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-                              data-testid={`committee-request-${committee.id}`}
+                        {requestableCommittees.map((committee) => {
+                          const participants = listCommitteeParticipants(committee);
+                          const participantsId = `committee-request-participants-${committee.id}`;
+                          return (
+                            <li
+                              key={`requestable-${committee.id}`}
+                              className="rounded-lg border border-blue-100 bg-white px-3 py-2"
                             >
-                              {t('committeeSessions.request.requestButton', { name: committee.name })}
-                            </button>
-                          </li>
-                        ))}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold">{committee.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => onRequestCommittee(committee.id)}
+                                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                                  data-testid={`committee-request-${committee.id}`}
+                                  aria-describedby={participantsId}
+                                >
+                                  {t('committeeSessions.request.requestButton', { name: committee.name })}
+                                </button>
+                              </div>
+                              <p
+                                id={participantsId}
+                                className="mt-1 mb-0 text-xs text-blue-900/80"
+                                data-testid={`committee-request-participants-${committee.id}`}
+                              >
+                                <span className="font-semibold">
+                                  {t('committeeSessions.request.participantsLabel', { count: participants.length })}
+                                </span>{' '}
+                                {participants.length > 0
+                                  ? participants.map((participant, index) => (
+                                    <React.Fragment key={participant.email}>
+                                      {index > 0 && ', '}
+                                      <span title={participant.email}>
+                                        {getDisplayNameFromEmail(participant.email) || participant.email}
+                                        {participant.role && ` (${t(`committeeSessions.request.roles.${participant.role}`)})`}
+                                      </span>
+                                    </React.Fragment>
+                                  ))
+                                  : t('committeeSessions.request.noParticipants')}
+                              </p>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   )}
@@ -4467,7 +4604,58 @@ export const SynthesisReport = ({
                       visible: foldedMessages,
                       hiddenCount: hiddenMessageCount
                     } = foldThreadMessages(threadMessages, { isExpanded: isThreadExpanded, isNewMessage: isThreadMessageNew });
-                    const visibleMessages = [...pinnedMessages, ...foldedMessages];
+                    const renderCommitteeMessage = (message) => {
+                      const preview = message.message.trim();
+                      const isMessageNew = isThreadMessageNew(message);
+                      return (
+                        <div
+                          key={message.id}
+                          data-cn-new-message={isMessageNew ? 'true' : undefined}
+                        id={message.id.startsWith('comment-')
+                          ? `compliance-opinion-committee-${committee.id}`
+                          : `compliance-message-${message.id}`}
+                        className="rounded-lg bg-white border border-gray-200 p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
+                          <span className="font-semibold text-gray-700">{message.authorName}</span>
+                          {(message.adminProxy || isAdminAuthoredMessage({
+                            authorEmail: message.authorEmail,
+                            adminEmails: normalizedAdminEmails
+                          })) && (
+                            <span
+                              className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900"
+                              title={message.adminProxy
+                                ? t('synthesisReport.adminProxyOpinionNotice', {
+                                  email: message.adminProxy.email,
+                                  date: message.adminProxy.at ? formatTimestamp(message.adminProxy.at, language) : '—'
+                                })
+                                : undefined}
+                            >
+                              {t('synthesisReport.adminRoleLabel')}
+                            </span>
+                          )}
+                          {isMessageNew && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                              {t('synthesisReport.newBadge')}
+                            </span>
+                          )}
+                          {message.createdAt && <span>{formatTimestamp(message.createdAt, language)}</span>}
+                        </div>
+                        {renderThreadMessageBody(message, { targetType: 'committee', targetId: committee.id, preview })}
+                        {normalizeCommentAttachments(message.attachments).length > 0 && (
+                          <ul className="mt-2 space-y-1 text-xs">
+                            {normalizeCommentAttachments(message.attachments).map((attachment) => (
+                              <li key={attachment.id}>
+                                <a href={attachment.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
+                                  {attachment.name}
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      );
+                    };
 
                     return (
                       <article
@@ -4485,6 +4673,14 @@ export const SynthesisReport = ({
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
+                            {meetingRequestedCommitteeIds.has(committee.id) && (
+                              <span
+                                className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800"
+                                data-testid={`committee-meeting-badge-${committee.id}`}
+                              >
+                                {t('synthesisReport.meeting.requestedBadge')}
+                              </span>
+                            )}
                             {canManageCommitteeRequests
                               && typeof onWithdrawCommitteeRequest === 'function'
                               && committeeRequests[committee.id] && (
@@ -4548,286 +4744,261 @@ export const SynthesisReport = ({
                           </div>
                         )}
 
-                        {canEditCommitteeOpinion && closedCommitteeEditors[committee.id] ? (
-                          <div className="mt-4 flex flex-wrap items-center gap-3" data-testid={`committee-opinion-saved-${committee.id}`}>
-                            <span role="status" className="text-xs font-medium text-emerald-700">
-                              ✓ {feedbackMessage || t('synthesisReport.commentSavedMessage')}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setClosedCommitteeEditors((prev) => ({ ...prev, [committee.id]: false }))}
-                              className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
-                            >
-                              {t('synthesisReport.editCommentToggle')}
-                            </button>
-                          </div>
-                        ) : canEditCommitteeOpinion ? (
-                          <form
-                            onSubmit={(event) =>
-                              handleComplianceCommentSubmit({
-                                event,
-                                targetId: committee.id,
-                                targetType: 'committee'
-                              })
-                            }
-                            className="mt-4 space-y-3"
+                        <section
+                          aria-labelledby={`committee-opinion-heading-${committee.id}`}
+                          className="mt-4 space-y-3 rounded-xl border border-blue-200 bg-blue-50/60 p-3"
+                          data-testid={`committee-opinion-block-${committee.id}`}
+                        >
+                          <h4
+                            id={`committee-opinion-heading-${committee.id}`}
+                            className="m-0 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-blue-700"
                           >
-                            {canBypassCompliancePerimeter && !committeeIdsForUser.has(committee.id) && (
-                              <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="note">
-                                {t('synthesisReport.adminProxyEditorNotice')}
-                              </p>
-                            )}
-                            <div>
-                              <label
-                                className="block text-sm font-medium text-gray-700"
-                                htmlFor={`compliance-committee-status-${committee.id}`}
-                              >
-                                {t('synthesisReport.statusFieldLabel')}
-                              </label>
-                              <select
-                                id={`compliance-committee-status-${committee.id}`}
-                                value={committeeDraft.status}
-                                onChange={(event) =>
-                                  handleComplianceCommentChange({
-                                    targetId: committee.id,
-                                    targetType: 'committee',
-                                    field: 'status',
-                                    value: event.target.value
-                                  })
-                                }
-                                className="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
-                              >
-                                <option value="">{t('synthesisReport.selectStatusOption')}</option>
-                                {COMMENT_STATUS_OPTIONS.map((option) => (
-                                  <option key={`status-committee-${committee.id}-${option.value}`} value={option.value}>
-                                    {t(`synthesisReport.${option.labelKey}`)}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <div>
-                              <label
-                                className="block text-sm font-medium text-gray-700"
-                                htmlFor={`compliance-committee-comment-${committee.id}`}
-                              >
-                                {t('synthesisReport.commentFieldLabel')}
-                              </label>
-                              <RichTextEditor
-                                id={`compliance-committee-comment-${committee.id}`}
-                                compact
-                                placeholder={t('synthesisReport.committeeCommentPlaceholder')}
-                                value={committeeDraft.comment}
-                                onChange={(value) =>
-                                  handleComplianceCommentChange({
-                                    targetId: committee.id,
-                                    targetType: 'committee',
-                                    field: 'comment',
-                                    value
-                                  })
-                                }
-                              />
-                              <input
-                                type="file"
-                                multiple
-                                className="mt-2 block w-full text-xs text-gray-600"
-                                onChange={(event) => {
-                                  handleComplianceCommentFilesChange({
-                                    targetId: committee.id,
-                                    targetType: 'committee',
-                                    files: event.target.files
-                                  });
-                                  event.target.value = '';
-                                }}
-                              />
-                              {normalizeCommentAttachments(committeeDraft.attachments).length > 0 && (
-                                <ul className="mt-2 space-y-1 text-xs">
-                                  {normalizeCommentAttachments(committeeDraft.attachments).map((attachment) => (
-                                    <li key={attachment.id} className="flex items-center justify-between gap-2">
-                                      <a href={attachment.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
-                                        {attachment.name}
-                                      </a>
-                                      <button
-                                        type="button"
-                                        className="text-red-600"
-                                        onClick={() => handleComplianceCommentAttachmentRemove({ targetId: committee.id, targetType: 'committee', attachmentId: attachment.id })}
-                                      >{t('synthesisReport.removeButton')}</button>
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                            </div>
-                            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                              <p className="text-xs text-gray-500">
-                                {t('synthesisReport.committeeSavedNote')}
-                              </p>
-                              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                                <button
-                                  type="submit"
-                                  className={`px-4 py-2 rounded-lg font-semibold text-sm transition-all ${
-                                    canSaveComplianceComment && isDirty
-                                      ? 'bg-blue-600 text-white hover:bg-blue-700'
-                                      : 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                                  }`}
-                                  disabled={!canSaveComplianceComment || !isDirty}
-                                >
-                                  {t('synthesisReport.saveCommentButton')}
-                                </button>
-                                {uploadProgress !== null && (
-                                  <UploadProgressBar value={uploadProgress} label={t('synthesisReport.uploadingLabel')} />
-                                )}
-                                {feedbackMessage && (
-                                  <span className="text-xs font-medium text-emerald-700">
-                                    {feedbackMessage}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </form>
-                        ) : null}
-
-                        <div className="mt-4 space-y-3">
-                          {visibleMessages.length > 0 ? (
-                            <div className="space-y-3">
-                              {visibleMessages.map((message, messageIndex) => {
-                                const preview = message.message.trim();
-                                const isMessageNew = isThreadMessageNew(message);
-                                return (
-                                  <React.Fragment key={message.id}>
-                                  {messageIndex === pinnedMessages.length && (hiddenMessageCount > 0) && (
-                                    <div className="flex items-center gap-3 text-xs text-gray-500">
-                                      <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleThreadExpanded(threadKey)}
-                                        aria-expanded="false"
-                                        className="font-semibold text-blue-600 underline underline-offset-2 hover:text-blue-700"
-                                        data-testid={`thread-older-${threadKey}`}
-                                      >
-                                        {t('synthesisReport.showOlderMessages', { count: hiddenMessageCount })}
-                                      </button>
-                                      <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
-                                    </div>
-                                  )}
-                                  <div
-                                    data-cn-new-message={isMessageNew ? 'true' : undefined}
-                                    id={message.id.startsWith('comment-')
-                                      ? `compliance-opinion-committee-${committee.id}`
-                                      : `compliance-message-${message.id}`}
-                                    className="rounded-lg bg-white border border-gray-200 p-3"
-                                  >
-                                    <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
-                                      <span className="font-semibold text-gray-700">{message.authorName}</span>
-                                      {(message.adminProxy || isAdminAuthoredMessage({
-                                        authorEmail: message.authorEmail,
-                                        adminEmails: normalizedAdminEmails
-                                      })) && (
-                                        <span
-                                          className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900"
-                                          title={message.adminProxy
-                                            ? t('synthesisReport.adminProxyOpinionNotice', {
-                                              email: message.adminProxy.email,
-                                              date: message.adminProxy.at ? formatTimestamp(message.adminProxy.at, language) : '—'
-                                            })
-                                            : undefined}
-                                        >
-                                          {t('synthesisReport.adminRoleLabel')}
-                                        </span>
-                                      )}
-                                      {isMessageNew && (
-                                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
-                                          {t('synthesisReport.newBadge')}
-                                        </span>
-                                      )}
-                                      {message.createdAt && <span>{formatTimestamp(message.createdAt, language)}</span>}
-                                    </div>
-                                    {renderThreadMessageBody(message, { targetType: 'committee', targetId: committee.id, preview })}
-                                    {normalizeCommentAttachments(message.attachments).length > 0 && (
-                                      <ul className="mt-2 space-y-1 text-xs">
-                                        {normalizeCommentAttachments(message.attachments).map((attachment) => (
-                                          <li key={attachment.id}>
-                                            <a href={attachment.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
-                                              {attachment.name}
-                                            </a>
-                                          </li>
-                                        ))}
-                                      </ul>
-                                    )}
-                                  </div>
-                                  </React.Fragment>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <p className="text-sm text-gray-500">
+                            <CheckCircle className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+                            {t('synthesisReport.committeeOpinionBlockTitle')}
+                          </h4>
+                          {pinnedMessages.map(renderCommitteeMessage)}
+                          {pinnedMessages.length === 0 && !canEditCommitteeOpinion && (
+                            <p className="m-0 text-sm text-gray-500">
                               {t('synthesisReport.noCommitteeCommentYet')}
                             </p>
                           )}
-                          {canReplyCommitteeThread && (
-                          <div className="border-t border-gray-200 pt-3">
-                            <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide">
-                              {t('synthesisReport.replyFieldLabel')}
-                            </label>
-                            <RichTextEditor
-                              id={`${threadKey}-reply-editor`}
-                              compact
-                              value={normalizeReplyDraft(complianceReplyDrafts[threadKey]).message}
-                              onChange={(value) => handleComplianceReplyChange(threadKey, value)}
-                              placeholder={t('synthesisReport.replyPlaceholder')}
-                            />
-                            <input
-                              type="file"
-                              multiple
-                              className="mt-2 block w-full text-xs text-gray-600"
-                              onChange={(event) => {
-                                handleComplianceReplyFilesChange(threadKey, event.target.files);
-                                event.target.value = '';
-                              }}
-                            />
-                            {normalizeReplyDraft(complianceReplyDrafts[threadKey]).attachments.length > 0 && (
-                              <ul className="mt-2 space-y-1 text-xs">
-                                {normalizeReplyDraft(complianceReplyDrafts[threadKey]).attachments.map((attachment) => (
-                                  <li key={attachment.id} className="flex items-center justify-between gap-2">
-                                    <a href={attachment.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
-                                      {attachment.name}
-                                    </a>
-                                    <button type="button" className="text-red-600" onClick={() => handleComplianceReplyAttachmentRemove(threadKey, attachment.id)}>{t('synthesisReport.removeButton')}</button>
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                            <div className="mt-2 flex items-center gap-3">
+                          {canEditCommitteeOpinion && closedCommitteeEditors[committee.id] ? (
+                            <div className="mt-4 flex flex-wrap items-center gap-3" data-testid={`committee-opinion-saved-${committee.id}`}>
+                              <span role="status" className="text-xs font-medium text-emerald-700">
+                                ✓ {feedbackMessage || t('synthesisReport.commentSavedMessage')}
+                              </span>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleComplianceReplySubmit({ targetId: committee.id, targetType: 'committee' })
-                                }
-                                className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
-                                  canSaveComplianceComment
-                                  && (normalizeReplyDraft(complianceReplyDrafts[threadKey]).message.trim().length > 0
-                                    || normalizeReplyDraft(complianceReplyDrafts[threadKey]).attachments.length > 0)
-                                    ? 'bg-blue-600 text-white hover:bg-blue-700'
-                                    : 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                                }`}
-                                disabled={
-                                  !canSaveComplianceComment
-                                  || (normalizeReplyDraft(complianceReplyDrafts[threadKey]).message.trim().length === 0
-                                    && normalizeReplyDraft(complianceReplyDrafts[threadKey]).attachments.length === 0)
-                                }
+                                onClick={() => setClosedCommitteeEditors((prev) => ({ ...prev, [committee.id]: false }))}
+                                className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
                               >
-                                {t('synthesisReport.sendReplyButton')}
+                                {t('synthesisReport.editCommentToggle')}
                               </button>
-                              {uploadProgress !== null && (
-                                <UploadProgressBar value={uploadProgress} label={t('synthesisReport.uploadingLabel')} />
-                              )}
-                              {feedbackMessage && (
-                                <span className="text-xs font-medium text-emerald-700">
-                                  {feedbackMessage}
-                                </span>
-                              )}
                             </div>
+                          ) : canEditCommitteeOpinion ? (
+                            <form
+                              onSubmit={(event) =>
+                                handleComplianceCommentSubmit({
+                                  event,
+                                  targetId: committee.id,
+                                  targetType: 'committee'
+                                })
+                              }
+                              className="mt-4 space-y-3"
+                            >
+                              {canBypassCompliancePerimeter && !committeeIdsForUser.has(committee.id) && (
+                                <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="note">
+                                  {t('synthesisReport.adminProxyEditorNotice')}
+                                </p>
+                              )}
+                              <div>
+                                <label
+                                  className="block text-sm font-medium text-gray-700"
+                                  htmlFor={`compliance-committee-status-${committee.id}`}
+                                >
+                                  {t('synthesisReport.statusFieldLabel')}
+                                </label>
+                                <select
+                                  id={`compliance-committee-status-${committee.id}`}
+                                  value={committeeDraft.status}
+                                  onChange={(event) =>
+                                    handleComplianceCommentChange({
+                                      targetId: committee.id,
+                                      targetType: 'committee',
+                                      field: 'status',
+                                      value: event.target.value
+                                    })
+                                  }
+                                  className="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                                >
+                                  <option value="">{t('synthesisReport.selectStatusOption')}</option>
+                                  {COMMENT_STATUS_OPTIONS.map((option) => (
+                                    <option key={`status-committee-${committee.id}-${option.value}`} value={option.value}>
+                                      {t(`synthesisReport.${option.labelKey}`)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label
+                                  className="block text-sm font-medium text-gray-700"
+                                  htmlFor={`compliance-committee-comment-${committee.id}`}
+                                >
+                                  {t('synthesisReport.commentFieldLabel')}
+                                </label>
+                                <RichTextEditor
+                                  id={`compliance-committee-comment-${committee.id}`}
+                                  compact
+                                  placeholder={t('synthesisReport.committeeCommentPlaceholder')}
+                                  value={committeeDraft.comment}
+                                  onChange={(value) =>
+                                    handleComplianceCommentChange({
+                                      targetId: committee.id,
+                                      targetType: 'committee',
+                                      field: 'comment',
+                                      value
+                                    })
+                                  }
+                                />
+                                <input
+                                  type="file"
+                                  multiple
+                                  className="mt-2 block w-full text-xs text-gray-600"
+                                  onChange={(event) => {
+                                    handleComplianceCommentFilesChange({
+                                      targetId: committee.id,
+                                      targetType: 'committee',
+                                      files: event.target.files
+                                    });
+                                    event.target.value = '';
+                                  }}
+                                />
+                                {normalizeCommentAttachments(committeeDraft.attachments).length > 0 && (
+                                  <ul className="mt-2 space-y-1 text-xs">
+                                    {normalizeCommentAttachments(committeeDraft.attachments).map((attachment) => (
+                                      <li key={attachment.id} className="flex items-center justify-between gap-2">
+                                        <a href={attachment.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
+                                          {attachment.name}
+                                        </a>
+                                        <button
+                                          type="button"
+                                          className="text-red-600"
+                                          onClick={() => handleComplianceCommentAttachmentRemove({ targetId: committee.id, targetType: 'committee', attachmentId: attachment.id })}
+                                        >{t('synthesisReport.removeButton')}</button>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                                <p className="text-xs text-gray-500">
+                                  {t('synthesisReport.committeeSavedNote')}
+                                </p>
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                                  <button
+                                    type="submit"
+                                    className={`px-4 py-2 rounded-lg font-semibold text-sm transition-all ${
+                                      canSaveComplianceComment && isDirty
+                                        ? 'bg-blue-600 text-white hover:bg-blue-700'
+                                        : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                                    }`}
+                                    disabled={!canSaveComplianceComment || !isDirty}
+                                  >
+                                    {t('synthesisReport.saveCommentButton')}
+                                  </button>
+                                  {uploadProgress !== null && (
+                                    <UploadProgressBar value={uploadProgress} label={t('synthesisReport.uploadingLabel')} />
+                                  )}
+                                  {feedbackMessage && (
+                                    <span className="text-xs font-medium text-emerald-700">
+                                      {feedbackMessage}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </form>
+                          ) : null}
+                        </section>
+
+                        {(canReplyCommitteeThread || foldedMessages.length > 0 || hiddenMessageCount > 0) && (
+                        <section
+                          aria-labelledby={`committee-exchanges-heading-${committee.id}`}
+                          className="mt-4 space-y-3 rounded-xl border border-gray-200 bg-white p-3"
+                          data-testid={`committee-exchanges-block-${committee.id}`}
+                        >
+                          <div>
+                            <h4
+                              id={`committee-exchanges-heading-${committee.id}`}
+                              className="m-0 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-gray-600"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                              {t('synthesisReport.committeeExchangesTitle')}
+                            </h4>
+                            <p className="mt-1 mb-0 text-xs text-gray-500">{t('synthesisReport.committeeExchangesHint')}</p>
                           </div>
+                          {hiddenMessageCount > 0 && (
+                            <div className="flex items-center gap-3 text-xs text-gray-500">
+                              <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
+                              <button
+                                type="button"
+                                onClick={() => toggleThreadExpanded(threadKey)}
+                                aria-expanded="false"
+                                className="font-semibold text-blue-600 underline underline-offset-2 hover:text-blue-700"
+                                data-testid={`thread-older-${threadKey}`}
+                              >
+                                {t('synthesisReport.showOlderMessages', { count: hiddenMessageCount })}
+                              </button>
+                              <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
+                            </div>
                           )}
+                          {foldedMessages.map(renderCommitteeMessage)}
+                        {canReplyCommitteeThread && (
+                        <div className="border-t border-gray-200 pt-3">
+                          <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide">
+                            {t('synthesisReport.replyFieldLabel')}
+                          </label>
+                          <RichTextEditor
+                            id={`${threadKey}-reply-editor`}
+                            compact
+                            value={normalizeReplyDraft(complianceReplyDrafts[threadKey]).message}
+                            onChange={(value) => handleComplianceReplyChange(threadKey, value)}
+                            placeholder={t('synthesisReport.replyPlaceholder')}
+                          />
+                          <input
+                            type="file"
+                            multiple
+                            className="mt-2 block w-full text-xs text-gray-600"
+                            onChange={(event) => {
+                              handleComplianceReplyFilesChange(threadKey, event.target.files);
+                              event.target.value = '';
+                            }}
+                          />
+                          {normalizeReplyDraft(complianceReplyDrafts[threadKey]).attachments.length > 0 && (
+                            <ul className="mt-2 space-y-1 text-xs">
+                              {normalizeReplyDraft(complianceReplyDrafts[threadKey]).attachments.map((attachment) => (
+                                <li key={attachment.id} className="flex items-center justify-between gap-2">
+                                  <a href={attachment.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
+                                    {attachment.name}
+                                  </a>
+                                  <button type="button" className="text-red-600" onClick={() => handleComplianceReplyAttachmentRemove(threadKey, attachment.id)}>{t('synthesisReport.removeButton')}</button>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          <div className="mt-2 flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleComplianceReplySubmit({ targetId: committee.id, targetType: 'committee' })
+                              }
+                              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
+                                canSaveComplianceComment
+                                && (normalizeReplyDraft(complianceReplyDrafts[threadKey]).message.trim().length > 0
+                                  || normalizeReplyDraft(complianceReplyDrafts[threadKey]).attachments.length > 0)
+                                  ? 'bg-blue-600 text-white hover:bg-blue-700'
+                                  : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                              }`}
+                              disabled={
+                                !canSaveComplianceComment
+                                || (normalizeReplyDraft(complianceReplyDrafts[threadKey]).message.trim().length === 0
+                                  && normalizeReplyDraft(complianceReplyDrafts[threadKey]).attachments.length === 0)
+                              }
+                            >
+                              {t('synthesisReport.sendReplyButton')}
+                            </button>
+                            {uploadProgress !== null && (
+                              <UploadProgressBar value={uploadProgress} label={t('synthesisReport.uploadingLabel')} />
+                            )}
+                            {feedbackMessage && (
+                              <span className="text-xs font-medium text-emerald-700">
+                                {feedbackMessage}
+                              </span>
+                            )}
+                          </div>
                         </div>
+                        )}
+                        </section>
+                        )}
                       </article>
                     );
                   })}

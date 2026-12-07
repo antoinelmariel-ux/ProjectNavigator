@@ -191,6 +191,59 @@ const normalizeChart = (raw, columnIds) => {
   };
 };
 
+const MAX_SAVED_FILTER_VALUES = 50;
+const MAX_FILTER_TEXT = 200;
+const isDay = (value) => /^\d{4}-\d{2}-\d{2}$/.test(toText(value));
+
+// Un filtre enregistré dans la configuration (appliqué à chaque ouverture du tableau). Même forme
+// que les filtres du tableau ; un filtre vide n'est pas gardé.
+export const normalizeProjectSearchFilter = (raw) => {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+  const filter = {};
+  const values = Array.from(new Set((Array.isArray(raw.values) ? raw.values : [])
+    .map((value) => cleanLabel(value, MAX_FILTER_TEXT))
+    .filter(Boolean))).slice(0, MAX_SAVED_FILTER_VALUES);
+  if (values.length > 0) {
+    filter.values = values;
+  }
+  if (isDay(raw.from)) {
+    filter.from = toText(raw.from);
+  }
+  if (isDay(raw.to)) {
+    filter.to = toText(raw.to);
+  }
+  // Le texte tapé est gardé tel quel (« 1, », « -… ») : normaliser à chaque frappe effacerait la
+  // saisie en cours. Seul un nombre complet filtre (`isFilterActive`).
+  ['min', 'max'].forEach((key) => {
+    const text = typeof raw[key] === 'number' ? String(raw[key]) : toText(raw[key]).slice(0, 32);
+    if (text.trim() && /^[-+\d\s.,\u00a0\u202f]+$/.test(text)) {
+      filter[key] = text;
+    }
+  });
+  const contains = toText(raw.contains).slice(0, MAX_FILTER_TEXT);
+  if (contains.trim()) {
+    filter.contains = contains;
+  }
+  return Object.keys(filter).length > 0 ? filter : null;
+};
+
+// Seuls les filtres d'une colonne affichée sont gardés : une colonne retirée emporte le sien.
+export const normalizeProjectSearchFilters = (raw, columnIds) => {
+  const allowed = columnIds instanceof Set ? columnIds : new Set(Array.isArray(columnIds) ? columnIds : []);
+  return Object.entries(isPlainObject(raw) ? raw : {}).reduce((acc, [columnId, value]) => {
+    const filter = allowed.has(columnId) ? normalizeProjectSearchFilter(value) : null;
+    if (filter) {
+      acc[columnId] = filter;
+    }
+    return acc;
+  }, {});
+};
+
+export const areProjectSearchFiltersEqual = (a, b) => JSON.stringify(normalizeProjectSearchFilter(a))
+  === JSON.stringify(normalizeProjectSearchFilter(b));
+
 // Une configuration illisible vaut « aucune » (null) : l'appelant retombe alors sur le défaut de
 // l'administrateur, puis sur le défaut intégré — jamais sur un tableau vide.
 export const normalizeProjectSearchConfig = (raw) => {
@@ -211,7 +264,8 @@ export const normalizeProjectSearchConfig = (raw) => {
     .filter(Boolean)
     .slice(0, MAX_PROJECT_SEARCH_CHARTS);
   const kpiColumnId = columnIds.has(toText(raw.kpiColumnId)) ? toText(raw.kpiColumnId) : '';
-  return { version: PROJECT_SEARCH_CONFIG_VERSION, columns, charts, kpiColumnId };
+  const filters = normalizeProjectSearchFilters(raw.filters, columnIds);
+  return { version: PROJECT_SEARCH_CONFIG_VERSION, columns, charts, kpiColumnId, filters };
 };
 
 const indexQuestions = (questions) => {

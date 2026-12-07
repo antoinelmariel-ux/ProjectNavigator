@@ -8,6 +8,7 @@ import {
   computeProjectValidationStatus,
   getProjectCompliancePerimeters
 } from '../src/utils/projectValidationStatus.js';
+import { withMeetingOrganized, withMeetingRequested } from '../src/utils/meetingRequests.js';
 
 const COMPLIANCE_KEY = '__compliance_team_comments__';
 
@@ -242,4 +243,30 @@ test('une validation portant sur un état dépassé du projet n’est plus une v
     computeProjectValidationStatus(build({ status: 'validated' }), options).status,
     PROJECT_VALIDATION_VALIDATED
   );
+});
+
+test('une réunion demandée par un expert retient la validation jusqu’à ce qu’elle ait eu lieu', () => {
+  const base = buildProject({
+    teams: { quality: { status: 'validated' }, legal: { status: 'validated' } },
+    committees: { 'committee-main': { status: 'validated' } }
+  });
+  const requested = withMeetingRequested(base.answers, {
+    by: 'expert@example.com', teamId: 'quality', at: '2026-05-01T08:00:00.000Z'
+  });
+  const pending = computeProjectValidationStatus({ ...base, answers: requested }, options);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.meetingPending, true);
+
+  const organized = withMeetingOrganized(requested, {
+    by: 'owner@example.com', scheduledAt: '2026-05-10T08:00:00.000Z', durationMinutes: 60
+  });
+  const before = computeProjectValidationStatus({ ...base, answers: organized }, {
+    ...options, now: Date.parse('2026-05-10T08:30:00.000Z')
+  });
+  assert.equal(before.status, 'pending');
+  const after = computeProjectValidationStatus({ ...base, answers: organized }, {
+    ...options, now: Date.parse('2026-05-10T09:01:00.000Z')
+  });
+  assert.equal(after.status, 'validated');
+  assert.equal(after.meetingPending, false);
 });
