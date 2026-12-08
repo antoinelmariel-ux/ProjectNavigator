@@ -1,5 +1,10 @@
-import { normalizeRuleConditionGroups, applyRuleConditionGroups } from './ruleConditions.js';
-import { evaluateRule } from './rules.js';
+import {
+  applyCommitteeConditionGroups,
+  evaluateCommitteeConditionGroups,
+  hasCommitteeConditions,
+  measureRisks,
+  normalizeCommitteeConditionGroups
+} from './committeeConditions.js';
 import { SUPPORTED_LANGUAGES } from '../i18n/languages.js';
 
 export const DEFAULT_COMMITTEE_ID = 'committee-default';
@@ -82,14 +87,14 @@ const normalizeDefaultPassageMinutes = (value) => {
 // Sans critère, un comité ouvert à la demande est toujours sollicitable.
 const normalizeOnDemand = (value) => {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-  return applyRuleConditionGroups(
+  return applyCommitteeConditionGroups(
     {
       enabled: source.enabled === true,
       ruleTriggers: normalizeRuleTriggers(source.ruleTriggers),
       riskTriggers: normalizeRiskTriggers(source.riskTriggers),
       teamTriggers: normalizeTeamTriggers(source.teamTriggers)
     },
-    normalizeRuleConditionGroups(source)
+    normalizeCommitteeConditionGroups(source)
   );
 };
 
@@ -102,9 +107,9 @@ const normalizeCommittee = (value = {}, index = 0) => {
   const rawName = typeof value?.name === 'string' ? value.name : '';
   const name = rawName.trim().length > 0 ? rawName : `Comité ${index + 1}`;
   const emails = normalizeEmails(value?.emails ?? value?.contacts);
-  const conditionGroups = normalizeRuleConditionGroups(value);
+  const conditionGroups = normalizeCommitteeConditionGroups(value);
 
-  return applyRuleConditionGroups(
+  return applyCommitteeConditionGroups(
     {
       id,
       name,
@@ -147,34 +152,24 @@ export const normalizeValidationCommitteeConfig = (value = {}) => {
   };
 };
 
-const getMinimumRiskScore = (risks) => {
-  if (!Array.isArray(risks) || risks.length === 0) {
-    return 0;
-  }
+// Le score de risque total du projet (somme des poids des risques identifiés, ce que l'analyse
+// appelle `riskScore`). Le critère lisait autrefois le poids du plus petit risque, si bien qu'un
+// risque faible empêchait le déclenchement quel que soit le reste.
+const getTotalRiskScore = (analysis) => measureRisks(analysis, { metric: 'score' });
 
-  const weights = risks
-    .map((risk) => (Number.isFinite(risk?.weight) ? risk.weight : null))
-    .filter((weight) => weight !== null);
-
-  if (weights.length === 0) {
-    return 0;
-  }
-
-  return Math.min(...weights);
-};
-
+// Deux familles de critères, qui se cumulent en OU : les critères autonomes historiques (règles
+// ciblées, score de risque total minimal, nombre minimal d'équipes — chacun suffit à lui seul) et les
+// conditions de déclenchement, qui combinent en ET/OU des réponses, des dates, des règles
+// déclenchées, des risques et des équipes impliquées (committeeConditions.js).
 const evaluateCommitteeTriggers = (committee, context = {}) => {
   const analysis = context?.analysis || {};
-  const answers = context?.answers || {};
   const relevantTeams = Array.isArray(context?.relevantTeams) ? context.relevantTeams : [];
-  const risks = Array.isArray(analysis?.risks) ? analysis.risks : [];
   const triggeredRuleIds = Array.isArray(analysis?.triggeredRules)
     ? analysis.triggeredRules
         .map((rule) => rule?.id)
         .filter((id) => typeof id === 'string')
     : [];
-  const conditionGroups = normalizeRuleConditionGroups(committee);
-  const hasConditionTriggers = conditionGroups.some((group) => group.conditions.length > 0);
+  const conditionGroups = normalizeCommitteeConditionGroups(committee);
 
   const triggers = [];
 
@@ -186,17 +181,15 @@ const evaluateCommitteeTriggers = (committee, context = {}) => {
   }
 
   if (committee.riskTriggers.minRiskScore !== null && committee.riskTriggers.minRiskScore !== undefined) {
-    const minimumRiskScore = getMinimumRiskScore(risks);
-    triggers.push(minimumRiskScore >= committee.riskTriggers.minRiskScore);
+    triggers.push(getTotalRiskScore(analysis) >= committee.riskTriggers.minRiskScore);
   }
 
   if (committee.teamTriggers.minTeamsCount) {
     triggers.push(relevantTeams.length >= committee.teamTriggers.minTeamsCount);
   }
 
-  if (hasConditionTriggers) {
-    const evaluation = evaluateRule({ ...committee, conditionGroups }, answers);
-    triggers.push(evaluation.triggered);
+  if (hasCommitteeConditions(conditionGroups)) {
+    triggers.push(evaluateCommitteeConditionGroups(conditionGroups, context));
   }
 
   return { hasTriggers: triggers.length > 0, matched: triggers.some(Boolean) };

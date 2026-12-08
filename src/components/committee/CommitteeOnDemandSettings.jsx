@@ -2,12 +2,19 @@ import React from '../../react.js';
 import { useTranslation } from '../../i18n/LanguageContext.jsx';
 import { ConditionGroupsEditor } from '../ConditionGroupsEditor.jsx';
 import { CommitteeTriggerCards } from './CommitteeTriggerCards.jsx';
-import { applyRuleConditionGroups, normalizeRuleConditionGroups } from '../../utils/ruleConditions.js';
+import { applyCommitteeConditionGroups, normalizeCommitteeConditionGroups } from '../../utils/committeeConditions.js';
 
 // Déclenchement à la demande du porteur (validationCommittee.js, `onDemand`) : un interrupteur et
 // le même panneau de critères que le déclenchement automatique. Les critères disent quand le
 // porteur a le droit de solliciter le comité ; sans critère, il le peut toujours.
-export const CommitteeOnDemandSettings = ({ committee, questions = [], language, ruleOptions = [], onUpdateCommittee }) => {
+export const CommitteeOnDemandSettings = ({
+  committee,
+  questions = [],
+  language,
+  ruleOptions = [],
+  teamOptions = [],
+  onUpdateCommittee
+}) => {
   const { t } = useTranslation();
   const onDemand = committee?.onDemand || { enabled: false };
   const idPrefix = `committee-on-demand-${committee.id}`;
@@ -50,15 +57,20 @@ export const CommitteeOnDemandSettings = ({ committee, questions = [], language,
             <h4 className="text-sm font-semibold text-gray-800">{t('committeeSessions.onDemand.conditionsHeading')}</h4>
             <ConditionGroupsEditor
               idPrefix={idPrefix}
-              groups={normalizeRuleConditionGroups(onDemand)}
+              groups={normalizeCommitteeConditionGroups(onDemand)}
               onChange={(nextGroups) =>
-                updateOnDemand((current) => applyRuleConditionGroups(current, nextGroups))}
+                updateOnDemand((current) => applyCommitteeConditionGroups(current, nextGroups))}
               questions={questions}
               language={language}
               emptyStateText={t('committeeSessions.onDemand.conditionsEmpty')}
+              committeeCriteria={{ ruleOptions, teamOptions }}
             />
           </div>
 
+          <div>
+            <h4 className="text-sm font-semibold text-gray-800">{t('committeeSessions.triggerCriteria.standaloneHeading')}</h4>
+            <p className="text-xs text-gray-600">{t('committeeSessions.triggerCriteria.standaloneHint')}</p>
+          </div>
           <CommitteeTriggerCards
             idPrefix="validation-committee-on-demand"
             committeeId={committee.id}
