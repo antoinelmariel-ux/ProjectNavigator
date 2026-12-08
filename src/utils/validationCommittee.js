@@ -2,6 +2,7 @@ import {
   applyCommitteeConditionGroups,
   evaluateCommitteeConditionGroups,
   hasCommitteeConditions,
+  measureRisks,
   normalizeCommitteeConditionGroups
 } from './committeeConditions.js';
 import { SUPPORTED_LANGUAGES } from '../i18n/languages.js';
@@ -151,30 +152,18 @@ export const normalizeValidationCommitteeConfig = (value = {}) => {
   };
 };
 
-const getMinimumRiskScore = (risks) => {
-  if (!Array.isArray(risks) || risks.length === 0) {
-    return 0;
-  }
-
-  const weights = risks
-    .map((risk) => (Number.isFinite(risk?.weight) ? risk.weight : null))
-    .filter((weight) => weight !== null);
-
-  if (weights.length === 0) {
-    return 0;
-  }
-
-  return Math.min(...weights);
-};
+// Le score de risque total du projet (somme des poids des risques identifiés, ce que l'analyse
+// appelle `riskScore`). Le critère lisait autrefois le poids du plus petit risque, si bien qu'un
+// risque faible empêchait le déclenchement quel que soit le reste.
+const getTotalRiskScore = (analysis) => measureRisks(analysis, { metric: 'score' });
 
 // Deux familles de critères, qui se cumulent en OU : les critères autonomes historiques (règles
-// ciblées, score de risque minimal, nombre minimal d'équipes — chacun suffit à lui seul) et les
+// ciblées, score de risque total minimal, nombre minimal d'équipes — chacun suffit à lui seul) et les
 // conditions de déclenchement, qui combinent en ET/OU des réponses, des dates, des règles
 // déclenchées, des risques et des équipes impliquées (committeeConditions.js).
 const evaluateCommitteeTriggers = (committee, context = {}) => {
   const analysis = context?.analysis || {};
   const relevantTeams = Array.isArray(context?.relevantTeams) ? context.relevantTeams : [];
-  const risks = Array.isArray(analysis?.risks) ? analysis.risks : [];
   const triggeredRuleIds = Array.isArray(analysis?.triggeredRules)
     ? analysis.triggeredRules
         .map((rule) => rule?.id)
@@ -192,8 +181,7 @@ const evaluateCommitteeTriggers = (committee, context = {}) => {
   }
 
   if (committee.riskTriggers.minRiskScore !== null && committee.riskTriggers.minRiskScore !== undefined) {
-    const minimumRiskScore = getMinimumRiskScore(risks);
-    triggers.push(minimumRiskScore >= committee.riskTriggers.minRiskScore);
+    triggers.push(getTotalRiskScore(analysis) >= committee.riskTriggers.minRiskScore);
   }
 
   if (committee.teamTriggers.minTeamsCount) {

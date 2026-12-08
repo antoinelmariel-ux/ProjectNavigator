@@ -184,3 +184,13 @@ test('le type d’une condition inconnue retombe sur une condition « réponse �
   assert.equal(sanitizeCommitteeCondition({ type: 'whatever' }).type, 'question');
   assert.equal(sanitizeCommitteeCondition({ type: 'risk', metric: 'nope', operator: 'nope' }).metric, 'score');
 });
+
+test('la carte « score de risque total minimal » compare la somme des poids, pas le plus petit risque', () => {
+  const committee = { riskTriggers: { minRiskScore: 3 } };
+  const withRisks = (weights) => context({ analysis: { risks: weights.map((weight) => ({ level: 'low', weight })) } });
+
+  assert.deepEqual(triggeredIds(committee, withRisks([1, 5])), ['comite']);
+  assert.deepEqual(triggeredIds(committee, withRisks([1, 2])), ['comite']);
+  assert.deepEqual(triggeredIds(committee, withRisks([1, 1])), []);
+  assert.deepEqual(triggeredIds(committee, withRisks([])), []);
+});

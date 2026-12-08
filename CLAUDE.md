@@ -772,7 +772,9 @@ in the synthesis committee block, `CommitteeAgendaScreen` = screen `committee-ag
 
 A committee is triggered when **either** its combined conditions match **or** one of its legacy
 standalone criteria does (`ruleTriggers`/`riskTriggers`/`teamTriggers`, the three cards under
-« Critères autonomes » — each enough on its own, kept as they were). The combined conditions use the
+« Critères autonomes » — each enough on its own). `riskTriggers.minRiskScore` is compared to the
+project's **total** risk score (sum of the risks' weights, `measureRisks`); it used to read the
+weight of the *smallest* risk, so one low risk blocked the committee whatever the rest. The combined conditions use the
 rules grammar (groups ANDed, ET/OU inside a group) plus three condition types that only committees
 know (`src/utils/committeeConditions.js`, `test/committeeConditions.test.mjs`,
 `e2e/committee-trigger-conditions.spec.js`): `rule` (a rule is / is not triggered), `risk` (total

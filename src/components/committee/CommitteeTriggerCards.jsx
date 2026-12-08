@@ -70,6 +70,7 @@ export const CommitteeTriggerCards = ({ idPrefix, committeeId, value, onChange, 
             className="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
             placeholder={t('backOffice.main.exampleThreeFivePlaceholder')}
           />
+          <p className="mt-2 text-xs text-gray-500">{t('backOffice.main.minRiskScoreHint')}</p>
         </div>
       </div>
 
