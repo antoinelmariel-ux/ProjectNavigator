@@ -123,15 +123,24 @@ export const isSessionInvitable = (session, now = new Date()) => {
   return normalized.status === SESSION_STATUS_PUBLISHED && !isSessionPast(normalized, now);
 };
 
-const formatEnglishWindow = (session) => {
+// Heure de Paris, jamais celle du poste : le corps entre dans l'empreinte de l'invitation, et un
+// navigateur dans un autre fuseau réécrivait toutes les invitations à venir (renvoyées par le
+// flux à tous les participants), puis le suivant à Paris les réécrivait dans l'autre sens.
+export const INVITATION_TIME_ZONE = 'Europe/Paris';
+const INVITATION_TIME_ZONE_LABEL = 'Paris time';
+
+export const formatEnglishWindow = (session) => {
   const start = new Date(session.startAt);
   const end = new Date(getSessionEndAt(session));
   if (Number.isNaN(start.getTime())) {
     return '';
   }
-  const day = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(start);
-  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
-  return Number.isNaN(end.getTime()) ? `${day}, ${time.format(start)}` : `${day}, ${time.format(start)}–${time.format(end)}`;
+  const day = new Intl.DateTimeFormat('en-GB', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: INVITATION_TIME_ZONE
+  }).format(start);
+  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: INVITATION_TIME_ZONE });
+  const range = Number.isNaN(end.getTime()) ? time.format(start) : `${time.format(start)}–${time.format(end)}`;
+  return `${day}, ${range} (${INVITATION_TIME_ZONE_LABEL})`;
 };
 
 // Texte en anglais, comme les e-mails de notification (contrainte du flux Power Automate).

@@ -323,3 +323,81 @@ test('les invitations des porteurs et des intervenants pointent vers leur créne
   assert.ok(passage.bodyHtml.includes('href="https://app/?committeeSession=s1"'));
   assert.ok(topic.bodyHtml.includes('href="https://app/?committeeSession=s1"'));
 });
+
+// Le texte de l'invitation entre dans son empreinte : s'il dépendait du fuseau du poste, chaque
+// ouverture de l'application depuis un autre fuseau réécrirait (et renverrait) toutes les
+// invitations à venir. Chaque fuseau tourne dans son propre processus, comme un autre navigateur.
+const INVITATION_MODULE_URL = new URL('../src/utils/committeeInvitations.js', import.meta.url).href;
+const OTHER_TIME_ZONES = [
+  'Europe/Paris',
+  'UTC',
+  'Europe/London',
+  'America/New_York',
+  'America/Los_Angeles',
+  'Asia/Tokyo',
+  'Asia/Kolkata',
+  'Australia/Sydney',
+  'Pacific/Kiritimati',
+  'Pacific/Pago_Pago'
+];
+
+const computeInvitationsInTimeZone = async (timeZone, sessionInput) => {
+  const { execFileSync } = await import('node:child_process');
+  const script = `
+    const { computeSessionInvitations, getInvitationFingerprint } = await import(${JSON.stringify(INVITATION_MODULE_URL)});
+    const input = JSON.parse(process.argv[1]);
+    const invitations = computeSessionInvitations({
+      after: input.session,
+      committee: input.committee,
+      projectsById: new Map(input.projects),
+      buildProjectUrl: (id) => 'https://example.sharepoint.com/sites/x/SitePages/App.aspx?projectId=' + id,
+      buildAgendaUrl: (id) => 'https://example.sharepoint.com/sites/x/SitePages/App.aspx?committeeSession=' + id,
+      now: new Date(input.now)
+    });
+    process.stdout.write(JSON.stringify({
+      offsetMinutes: new Date(input.session.startAt).getTimezoneOffset(),
+      invitations: invitations.map((invitation) => ({ id: invitation.id, bodyHtml: invitation.bodyHtml, fingerprint: getInvitationFingerprint(invitation) }))
+    }));
+  `;
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify({
+    session: sessionInput,
+    committee: { ...committee, emails: ['member@lfb.fr'] },
+    projects: Array.from(projectsById.entries()),
+    now: '2026-06-01T09:00:00Z'
+  })], { env: { ...process.env, TZ: timeZone }, encoding: 'utf8' });
+  return JSON.parse(output);
+};
+
+const timeZoneCases = [
+  { label: 'hiver (UTC+1)', startAt: '2026-12-09T14:30:00.000Z', expected: 'Wednesday, 9 December 2026, 15:30–16:30 (Paris time)' },
+  { label: 'été (UTC+2)', startAt: '2026-07-01T12:00:00.000Z', expected: 'Wednesday, 1 July 2026, 14:00–15:00 (Paris time)' },
+  { label: 'jour différent à Paris', startAt: '2026-12-31T23:30:00.000Z', expected: 'Friday, 1 January 2027, 00:30–01:30 (Paris time)' }
+];
+
+timeZoneCases.forEach(({ label, startAt, expected }) => {
+  test(`invitations: same text and fingerprint whatever the viewer's time zone — ${label}`, async () => {
+    const sessionInput = {
+      ...session({ startAt, durationMinutes: 60 }),
+      agenda: [
+        { id: 'x1', projectId: 'p1', minutes: 20 },
+        { id: 't1', kind: 'topic', title: 'Point divers', presenterEmails: ['speaker@lfb.fr'], minutes: 10 }
+      ]
+    };
+    const results = [];
+    for (const timeZone of OTHER_TIME_ZONES) {
+      const result = await computeInvitationsInTimeZone(timeZone, sessionInput);
+      results.push({ timeZone, offsetMinutes: result.offsetMinutes, invitations: result.invitations });
+    }
+    // Les fuseaux ont bien été appliqués : les processus ne sont pas tous à la même heure locale.
+    assert.ok(new Set(results.map((result) => result.offsetMinutes)).size >= 8);
+    const [reference] = results;
+    assert.equal(reference.invitations.length, 3);
+    reference.invitations.forEach((invitation) => {
+      assert.ok(invitation.bodyHtml.includes(`Session${invitation.id.endsWith('::members') ? ' of' : ':'}`));
+      assert.ok(invitation.bodyHtml.includes(expected), `${invitation.id} : ${invitation.bodyHtml}`);
+    });
+    results.slice(1).forEach(({ timeZone, invitations }) => {
+      assert.deepEqual(invitations, reference.invitations, `différence avec ${timeZone}`);
+    });
+  });
+});
