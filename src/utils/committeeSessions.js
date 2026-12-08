@@ -219,6 +219,27 @@ export const getSessionEndAt = (session) => {
   return Number.isNaN(start) ? '' : new Date(start + normalized.durationMinutes * MINUTE_MS).toISOString();
 };
 
+// Créneau d'une séance dans les textes envoyés (invitations Outlook, e-mails), toujours en heure de
+// Paris et jamais dans le fuseau du poste : un même texte calculé depuis Londres annonçait une heure
+// de moins, et pour une invitation (dont le corps entre dans l'empreinte) chaque ouverture depuis
+// un autre fuseau réécrivait et faisait renvoyer toutes les invitations à venir.
+export const COMMITTEE_TIME_ZONE = 'Europe/Paris';
+const COMMITTEE_TIME_ZONE_LABEL = 'Paris time';
+
+export const formatCommitteeSessionWindow = (session) => {
+  const start = new Date(session?.startAt || '');
+  const end = new Date(getSessionEndAt(session) || '');
+  if (Number.isNaN(start.getTime())) {
+    return '';
+  }
+  const day = new Intl.DateTimeFormat('en-GB', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: COMMITTEE_TIME_ZONE
+  }).format(start);
+  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: COMMITTEE_TIME_ZONE });
+  const range = Number.isNaN(end.getTime()) ? time.format(start) : `${time.format(start)}–${time.format(end)}`;
+  return `${day}, ${range} (${COMMITTEE_TIME_ZONE_LABEL})`;
+};
+
 export const buildSessionTimeline = (session) => {
   const normalized = normalizeSession(session);
   let cursor = toTime(normalized.startAt);

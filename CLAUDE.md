@@ -719,7 +719,13 @@ in the synthesis committee block, `CommitteeAgendaScreen` = screen `committee-ag
   columns (`ProcessedRevision`, `OutlookEventId`, `SyncState`…); its trigger condition
   `Revision ≠ ProcessedRevision` stops it re-triggering on itself. The invitation body carries
   neither the running order nor the passage length, so reordering/resizing sends nothing. A
-  passage whose project isn't loaded is neither invited nor cancelled. `InvitationBadge` shows the
+  passage whose project isn't loaded is neither invited nor cancelled. **The invitation text never
+  depends on the viewer's machine**: the session window is written in Paris time with a « (Paris
+  time) » label (`formatCommitteeSessionWindow`, `COMMITTEE_TIME_ZONE` in `committeeSessions.js`,
+  shared with the committee mails). It used to follow the browser's time zone, so one person
+  opening the app from UTC+0 rewrote every upcoming invitation (and the flow re-sent them all),
+  then the next person in Paris rewrote them back (`test/committeeInvitations.test.mjs` and
+  `test/committeeSessionEmails.test.mjs` compute them in ten time zones). `InvitationBadge` shows the
   flow's result on the agenda and in the synthesis panel.
 - **Members' invitation (step 3)**: same list and flow, `Kind = members`, id `<session>::members`,
   committee members as attendees, the agenda **link** but never the agenda itself — so bookings
