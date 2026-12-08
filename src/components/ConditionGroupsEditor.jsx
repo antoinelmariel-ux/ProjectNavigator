@@ -12,11 +12,20 @@ import { resolveLocalizedText } from '../utils/localizedContent.js';
 import { useTranslation } from '../i18n/LanguageContext.jsx';
 import { ConditionValueUnit } from './ConditionValueUnit.jsx';
 import { applyConditionFieldChange } from '../utils/conditionValueUnit.js';
+import {
+  createEmptyCommitteeCondition,
+  isAnalysisCondition,
+  normalizeCommitteeConditionGroups,
+  sanitizeCommitteeCondition
+} from '../utils/committeeConditions.js';
+import { CommitteeAnalysisConditionFields } from './committee/CommitteeAnalysisConditionFields.jsx';
 
 // Panneau de critères partagé : même grammaire que les règles (groupes ET entre eux, logique
 // ET/OU à l'intérieur d'un groupe, conditions « réponse » ou « comparaison de dates »). Le
 // libellé de ce qui est déclenché est fourni par l'appelant via `summary`, le reste du panneau
-// est identique d'un usage à l'autre.
+// est identique d'un usage à l'autre. Avec `committeeCriteria` ({ ruleOptions, teamOptions }),
+// le panneau offre en plus les conditions sur l'analyse propres aux comités
+// (committeeConditions.js) : règle déclenchée, risques identifiés, équipes impliquées.
 export const ConditionGroupsEditor = ({
   idPrefix,
   groups,
@@ -27,9 +36,13 @@ export const ConditionGroupsEditor = ({
   summary = null,
   addGroupLabel,
   createGroupLabel,
-  excludedQuestionIds = []
+  excludedQuestionIds = [],
+  committeeCriteria = null
 }) => {
   const { t } = useTranslation();
+  const allowsAnalysisConditions = Boolean(committeeCriteria);
+  const sanitizeCondition = allowsAnalysisConditions ? sanitizeCommitteeCondition : sanitizeRuleCondition;
+  const normalizeGroups = allowsAnalysisConditions ? normalizeCommitteeConditionGroups : normalizeRuleConditionGroups;
   const conditionGroups = Array.isArray(groups) ? groups : [];
   const conditionQuestionEntries = getConditionQuestionEntries(questions, language)
     .filter((entry) => !excludedQuestionIds.includes(entry?.id));
@@ -37,7 +50,7 @@ export const ConditionGroupsEditor = ({
 
   const emitGroups = (updater) => {
     const next = updater(conditionGroups);
-    onChange(normalizeRuleConditionGroups({ conditionGroups: next }));
+    onChange(normalizeGroups({ conditionGroups: next }));
   };
 
   const addGroup = () => {
@@ -85,9 +98,11 @@ export const ConditionGroupsEditor = ({
       const updated = [...current];
       const target = updated[groupIndex] || { logic: 'all', conditions: [] };
       const conditions = Array.isArray(target.conditions) ? [...target.conditions] : [];
-      conditions[conditionIndex] = type === 'timing'
-        ? createEmptyTimingCondition()
-        : createEmptyQuestionCondition();
+      conditions[conditionIndex] = allowsAnalysisConditions
+        ? createEmptyCommitteeCondition(type)
+        : type === 'timing'
+          ? createEmptyTimingCondition()
+          : createEmptyQuestionCondition();
       updated[groupIndex] = { ...target, conditions };
       return updated;
     });
@@ -100,10 +115,15 @@ export const ConditionGroupsEditor = ({
       const updated = [...current];
       const target = updated[groupIndex] || { logic: 'all', conditions: [] };
       const conditions = Array.isArray(target.conditions) ? [...target.conditions] : [];
-      const currentCondition = sanitizeRuleCondition(
+      const currentCondition = sanitizeCondition(
         conditions[conditionIndex] || createEmptyQuestionCondition()
       );
-      const updatedCondition = sanitizeRuleCondition(
+      if (isAnalysisCondition(currentCondition)) {
+        conditions[conditionIndex] = sanitizeCondition({ ...currentCondition, [field]: value });
+        updated[groupIndex] = { ...target, conditions };
+        return updated;
+      }
+      const updatedCondition = sanitizeCondition(
         applyConditionFieldChange(currentCondition, field, value, conditionQuestionEntries, language)
       );
       const question = conditionQuestionEntries.find((entry) => entry.id === updatedCondition.question);
@@ -207,7 +227,9 @@ export const ConditionGroupsEditor = ({
                 ) : (
                   <div className="space-y-4">
                     {conditions.map((condition, conditionIdx) => {
-                      const conditionType = condition.type === 'timing' ? 'timing' : 'question';
+                      const conditionType = condition.type === 'timing' || (allowsAnalysisConditions && isAnalysisCondition(condition))
+                        ? condition.type
+                        : 'question';
                       const selectedQuestion = conditionQuestionEntries.find(
                         (item) => item.id === condition.question
                       );
@@ -246,6 +268,13 @@ export const ConditionGroupsEditor = ({
                             >
                               <option value="question">{t('backOffice.main.basedOnAnswerOption')}</option>
                               <option value="timing">{t('backOffice.main.dateComparisonOption')}</option>
+                              {allowsAnalysisConditions && (
+                                <>
+                                  <option value="rule">{t('committeeSessions.triggerCriteria.typeRule')}</option>
+                                  <option value="risk">{t('committeeSessions.triggerCriteria.typeRisk')}</option>
+                                  <option value="teams">{t('committeeSessions.triggerCriteria.typeTeams')}</option>
+                                </>
+                              )}
                             </select>
                             <button
                               type="button"
@@ -257,7 +286,15 @@ export const ConditionGroupsEditor = ({
                             </button>
                           </div>
 
-                          {conditionType === 'timing' ? (
+                          {allowsAnalysisConditions && isAnalysisCondition(condition) ? (
+                            <CommitteeAnalysisConditionFields
+                              idPrefix={`${idPrefix}-condition-${groupIdx}-${conditionIdx}`}
+                              condition={condition}
+                              ruleOptions={committeeCriteria.ruleOptions || []}
+                              teamOptions={committeeCriteria.teamOptions || []}
+                              onFieldChange={(field, value) => updateConditionField(groupIdx, conditionIdx, field, value)}
+                            />
+                          ) : conditionType === 'timing' ? (
                             <div className="space-y-4">
                               {dateQuestions.length >= 2 ? (
                                 <>

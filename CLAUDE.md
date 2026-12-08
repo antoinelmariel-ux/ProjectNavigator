@@ -768,6 +768,26 @@ in the synthesis committee block, `CommitteeAgendaScreen` = screen `committee-ag
   presenter Outlook invitations (adding it changed their body, so the reconciliation pass re-sends every
   upcoming invitation once). `e2e/my-committee-passages.spec.js`.
 
+## Committee triggering (combined conditions on the analysis)
+
+A committee is triggered when **either** its combined conditions match **or** one of its legacy
+standalone criteria does (`ruleTriggers`/`riskTriggers`/`teamTriggers`, the three cards under
+« Critères autonomes » — each enough on its own, kept as they were). The combined conditions use the
+rules grammar (groups ANDed, ET/OU inside a group) plus three condition types that only committees
+know (`src/utils/committeeConditions.js`, `test/committeeConditions.test.mjs`,
+`e2e/committee-trigger-conditions.spec.js`): `rule` (a rule is / is not triggered), `risk` (total
+risk score or number of risks, optionally of one level, compared to a value) and `teams` (number
+of teams involved compared to a value, or one given team involved / not involved). That is what
+allows « question 1 = X AND at least 4 teams involved ». Committee conditions go through
+`normalizeCommitteeConditionGroups`/`applyCommitteeConditionGroups`, **never** the rule
+sanitizer, which turns any unknown type into an empty question condition. Rules themselves never
+get these types (the analysis only exists after the rules ran). An incomplete analysis condition
+(no rule, no value, no team) is never met, so a half-typed condition triggers nothing. « Teams
+involved » are the caller's `relevantTeams` (analysis teams found in the referential, as for the
+legacy card), else `analysis.teams`. The same conditions serve the owner-request criteria
+(`onDemand`). The back-office edits both with `ConditionGroupsEditor` and its `committeeCriteria`
+prop; the inline copy of the editor that used to live in `BackOffice.jsx` is gone.
+
 ## Committee requested by the project owner (« à la demande »)
 
 A committee can be opened to requests from the owner, who then triggers it from the synthesis
@@ -1199,8 +1219,8 @@ Three things are deliberate here:
   `e2e/backoffice-team-member-routing.spec.js` covers all of it.
 
 The criteria panel itself is `src/components/ConditionGroupsEditor.jsx`, extracted so the member
-modal is a reuse of the rules grammar rather than a fourth copy of it (`RuleEditor.jsx` and the
-validation-committee block in `BackOffice.jsx` still carry their own inline copies). Only `BackOffice.jsx` imports it, so it rides in the
+modal is a reuse of the rules grammar rather than a fourth copy of it (`RuleEditor.jsx` still
+carries its own inline copy; the validation committees use the shared panel). Only `BackOffice.jsx` imports it, so it rides in the
 back-office chunk.
 
 ## Taking a project in charge (claim / take-over)
