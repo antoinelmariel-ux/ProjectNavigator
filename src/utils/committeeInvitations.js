@@ -11,6 +11,7 @@
 import {
   PASSAGE_KIND_TOPIC,
   SESSION_STATUS_PUBLISHED,
+  formatCommitteeSessionWindow,
   getCommitteeMemberEmails,
   getSessionEndAt,
   isSessionPast,
@@ -123,26 +124,6 @@ export const isSessionInvitable = (session, now = new Date()) => {
   return normalized.status === SESSION_STATUS_PUBLISHED && !isSessionPast(normalized, now);
 };
 
-// Heure de Paris, jamais celle du poste : le corps entre dans l'empreinte de l'invitation, et un
-// navigateur dans un autre fuseau réécrivait toutes les invitations à venir (renvoyées par le
-// flux à tous les participants), puis le suivant à Paris les réécrivait dans l'autre sens.
-export const INVITATION_TIME_ZONE = 'Europe/Paris';
-const INVITATION_TIME_ZONE_LABEL = 'Paris time';
-
-export const formatEnglishWindow = (session) => {
-  const start = new Date(session.startAt);
-  const end = new Date(getSessionEndAt(session));
-  if (Number.isNaN(start.getTime())) {
-    return '';
-  }
-  const day = new Intl.DateTimeFormat('en-GB', {
-    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: INVITATION_TIME_ZONE
-  }).format(start);
-  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: INVITATION_TIME_ZONE });
-  const range = Number.isNaN(end.getTime()) ? time.format(start) : `${time.format(start)}–${time.format(end)}`;
-  return `${day}, ${range} (${INVITATION_TIME_ZONE_LABEL})`;
-};
-
 // Texte en anglais, comme les e-mails de notification (contrainte du flux Power Automate).
 export const buildPassageInvitation = ({ session, passage, committee, project, projectUrl = '', agendaUrl = '', location: effectiveLocation }) => {
   const normalizedSession = normalizeSession(session);
@@ -151,7 +132,7 @@ export const buildPassageInvitation = ({ session, passage, committee, project, p
   const location = effectiveLocation ?? normalizedSession.location;
   const lines = [
     `<p>Your project <strong>${escapeHtml(projectName)}</strong> is registered for a session of <strong>${escapeHtml(committeeName)}</strong>.</p>`,
-    `<p>Session: ${escapeHtml(formatEnglishWindow(normalizedSession))}.</p>`,
+    `<p>Session: ${escapeHtml(formatCommitteeSessionWindow(normalizedSession))}.</p>`,
     '<p>Please keep the whole session free: the running order may change until the last moment, and the chair will call you in.</p>',
     '<p>Your project showcase is the presentation support. Make sure it is up to date, and answer the questions still open in the questionnaire.</p>'
   ];
@@ -189,7 +170,7 @@ export const buildTopicInvitation = ({ session, passage, committee, agendaUrl = 
   const location = effectiveLocation ?? normalizedSession.location;
   const lines = [
     `<p>You are presenting the agenda item <strong>${escapeHtml(passage.title)}</strong> at a session of <strong>${escapeHtml(committeeName)}</strong>.</p>`,
-    `<p>Session: ${escapeHtml(formatEnglishWindow(normalizedSession))}.</p>`,
+    `<p>Session: ${escapeHtml(formatCommitteeSessionWindow(normalizedSession))}.</p>`,
     '<p>Please keep the whole session free: the running order may change until the last moment, and the chair will call you in.</p>'
   ];
   if (passage.note) {
@@ -226,7 +207,7 @@ export const buildMembersInvitation = ({ session, committee, agendaUrl = '' }) =
   const committeeName = committee?.name || normalizedSession.committeeId;
   const location = normalizedSession.location;
   const lines = [
-    `<p>Session of <strong>${escapeHtml(committeeName)}</strong>: ${escapeHtml(formatEnglishWindow(normalizedSession))}.</p>`,
+    `<p>Session of <strong>${escapeHtml(committeeName)}</strong>: ${escapeHtml(formatCommitteeSessionWindow(normalizedSession))}.</p>`,
     '<p>The agenda — projects, running order, project stakes and showcases — is kept up to date in Project Navigator. This invitation is not updated when a project is added or removed.</p>'
   ];
   if (agendaUrl) {
