@@ -2571,6 +2571,8 @@ export default {
     projectSynthesisAriaLabel: 'Projektherausforderungen',
     title: 'Projektherausforderungen',
     statusLabelTemplate: 'Status: {{status}}',
+    statusHistoryTitle: 'Statusverlauf',
+    statusHistoryButton: 'Verlauf ({{count}})',
     notEditableNotice: 'Dieses Projekt befindet sich nicht im Entwurfsmodus. Änderungen sind in dieser Ansicht deaktiviert.',
     expertViewNoticeTemplate: 'Sie handeln als Experte für {{perimeters}}. Die Antworten des Projektverantwortlichen sind schreibgeschützt; Ihre Stellungnahme und der Austausch bleiben möglich.',
     expertViewNoticeGeneric: 'Sie sehen dieses Projekt als Experte. Die Antworten des Projektverantwortlichen sind schreibgeschützt.',

@@ -74,7 +74,7 @@ import { stripRichTextToPlainText } from '../utils/richText.js';
 import { useTranslation } from '../i18n/LanguageContext.jsx';
 import { ProjectReadinessPanel } from './ProjectReadinessPanel.jsx';
 import { SUBMISSION_KIND_FINAL, SUBMISSION_KIND_PRELIMINARY } from '../utils/submissionKind.js';
-import { getReviewedVersion, isPerimeterReviewPending } from '../utils/perimeterReview.js';
+import { getReviewedVersion, getStatusHistory, isPerimeterReviewPending } from '../utils/perimeterReview.js';
 import { CONFIRMATION_CONFIRMED, CONFIRMATION_REEXAMINING } from '../utils/finalValidationRound.js';
 import { normalizeSubmissionHistory } from '../utils/submissionHistory.js';
 import { getLocaleTag, LANGUAGE_LABELS } from '../i18n/languages.js';
@@ -310,6 +310,72 @@ const isAnswerProvided = (value) => {
   return value !== null && value !== undefined;
 };
 
+const formatStatusDay = (value, language) => {
+  try {
+    return new Date(value).toLocaleDateString(getLocaleTag(language), {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    });
+  } catch (error) {
+    return '';
+  }
+};
+
+const buildStatusHistoryTitle = (entry, t, language) => {
+  const history = getStatusHistory(entry);
+  if (history.length === 0) {
+    return undefined;
+  }
+  const lines = history.map((item) => {
+    const label = getCommentStatusMeta(item.status, t)?.label || item.status;
+    return `${formatStatusDay(item.at, language)} : ${label}`;
+  });
+  return [t('synthesisReport.statusHistoryTitle'), ...lines].join('\n');
+};
+
+const StatusHistoryButton = ({ entry, t, language, testId }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const history = getStatusHistory(entry);
+  if (history.length === 0) {
+    return null;
+  }
+  const panelId = `${testId}-panel`;
+  return (
+    <div className="w-full">
+      <button
+        type="button"
+        onClick={() => setIsOpen((value) => !value)}
+        aria-expanded={isOpen}
+        aria-controls={panelId}
+        data-testid={testId}
+        className="text-xs text-gray-500 underline underline-offset-2 hover:text-gray-800"
+      >
+        {t('synthesisReport.statusHistoryButton', { count: history.length })}
+      </button>
+      {isOpen && (
+        <ol id={panelId} data-testid={panelId} className="mt-2 space-y-2 border-l-2 border-gray-200 pl-3 text-xs text-gray-700">
+          {[...history].reverse().map((item, index) => {
+            const meta = getCommentStatusMeta(item.status, t);
+            const text = item.comment ? stripRichTextToPlainText(item.comment).trim() : '';
+            return (
+              <li key={`${item.at}-${index}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-gray-500">{formatStatusDay(item.at, language)}</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${meta?.badgeClass || ''}`}>
+                    {meta?.label || item.status}
+                  </span>
+                </div>
+                {text && <p className="m-0 mt-1 whitespace-pre-wrap text-gray-600">{text}</p>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+};
+
 const getCommentStatusMeta = (status, t) => {
   const option = COMMENT_STATUS_OPTIONS.find((entry) => entry.value === status);
   return option ? { ...option, label: t(`synthesisReport.${option.labelKey}`) } : null;
@@ -367,6 +433,7 @@ const normalizeCommentEntry = (entry) => {
     comment,
     status,
     statusUpdatedAt: typeof entry?.statusUpdatedAt === 'string' ? entry.statusUpdatedAt : '',
+    ...(getStatusHistory(entry).length > 0 ? { statusHistory: getStatusHistory(entry) } : {}),
     attachments: normalizeCommentAttachments(entry?.attachments),
     replies,
     ...(claim ? { claim } : {}),
@@ -3389,7 +3456,11 @@ export const SynthesisReport = ({
                             {t('synthesisReport.stagedConsultation.deferredBadge')}
                           </span>
                         ) : headerStatusMeta && (
-                          <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${headerStatusMeta.badgeClass}`}>
+                          <span
+                            className={`px-3 py-1 rounded-full text-xs font-semibold border ${headerStatusMeta.badgeClass}`}
+                            title={buildStatusHistoryTitle(storedEntry, t, language)}
+                            data-testid={`team-status-badge-${team.id}`}
+                          >
                             {headerStatusMeta.label}
                           </span>
                         )}
@@ -3864,6 +3935,12 @@ export const SynthesisReport = ({
                                   </button>
                                 )}
                               </div>
+                              <StatusHistoryButton
+                                entry={storedEntry}
+                                t={t}
+                                language={language}
+                                testId={`team-status-history-${team.id}`}
+                              />
                               {canEditTeamComment && isCommentEditorOpen ? (
                               <div data-tour-id="synthesis-team-opinion">
                                   <form
@@ -4700,6 +4777,7 @@ export const SynthesisReport = ({
                             ) : committeeStatusMeta && (
                               <span
                                 className={`px-3 py-1 rounded-full text-xs font-semibold border ${committeeStatusMeta.badgeClass}`}
+                                title={buildStatusHistoryTitle(committeeCommentEntry, t, language)}
                               >
                                 {committeeStatusMeta.label}
                               </span>
@@ -4756,6 +4834,12 @@ export const SynthesisReport = ({
                             <CheckCircle className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
                             {t('synthesisReport.committeeOpinionBlockTitle')}
                           </h4>
+                          <StatusHistoryButton
+                            entry={committeeCommentEntry}
+                            t={t}
+                            language={language}
+                            testId={`committee-status-history-${committee.id}`}
+                          />
                           {pinnedMessages.map(renderCommitteeMessage)}
                           {pinnedMessages.length === 0 && !canEditCommitteeOpinion && (
                             <p className="m-0 text-sm text-gray-500">

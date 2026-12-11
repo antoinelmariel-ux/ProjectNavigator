@@ -46,6 +46,49 @@ const readOpinionFingerprint = (entry) => JSON.stringify({
 // `sessionId`/`sessionOutcomes` : séance de comité où l'avis a été rendu (committeeSessions.js).
 const REVIEW_META_KEYS = ['reviewedAt', 'reviewedVersion', 'needsReviewSince', 'confirmation', 'sessionId', 'sessionOutcomes'];
 
+// Historique des avis de l'expert (le plus ancien d'abord) : une ligne par statut posé, avec le
+// commentaire qui l'accompagnait. Il n'est alimenté que quand le statut ou ce commentaire change :
+// répondre dans le fil ou ré-enregistrer sans changement n'y ajoute rien.
+const MAX_STATUS_HISTORY = 50;
+
+export const getStatusHistory = (entry) => {
+  if (!Array.isArray(entry?.statusHistory)) {
+    return [];
+  }
+  return entry.statusHistory
+    .filter((item) => item && typeof item.status === 'string' && item.status.length > 0
+      && typeof item.at === 'string' && item.at.length > 0)
+    .map((item) => ({
+      status: item.status,
+      at: item.at,
+      ...(typeof item.comment === 'string' && item.comment.trim() ? { comment: item.comment } : {})
+    }))
+    .slice(-MAX_STATUS_HISTORY);
+};
+
+const withStatusHistory = (entry, previousEntry, stampedAt) => {
+  const previousStatus = typeof previousEntry?.status === 'string' ? previousEntry.status : '';
+  const nextStatus = typeof entry?.status === 'string' ? entry.status : '';
+  let history = getStatusHistory(entry);
+  if (history.length === 0) {
+    history = getStatusHistory(previousEntry);
+  }
+  if (history.length === 0 && previousStatus) {
+    const previousAt = typeof previousEntry?.statusUpdatedAt === 'string' ? previousEntry.statusUpdatedAt : '';
+    if (previousAt) {
+      const previousComment = typeof previousEntry?.comment === 'string' ? previousEntry.comment : '';
+      history = [{ status: previousStatus, at: previousAt, ...(previousComment.trim() ? { comment: previousComment } : {}) }];
+    }
+  }
+  const last = history[history.length - 1];
+  const nextComment = typeof entry?.comment === 'string' ? entry.comment.trim() : '';
+  const lastComment = typeof last?.comment === 'string' ? last.comment.trim() : '';
+  if (nextStatus && (!last || last.status !== nextStatus || lastComment !== nextComment)) {
+    history = [...history, { status: nextStatus, at: stampedAt, ...(nextComment ? { comment: nextComment } : {}) }];
+  }
+  return history.length > 0 ? { ...entry, statusHistory: history } : entry;
+};
+
 const hasMetaValue = (value) => value !== undefined && value !== null && value !== '' && value !== 0;
 
 const carryReviewMeta = (entry, previousEntry) => {
@@ -93,9 +136,17 @@ export const stampReviewedVersions = (nextComments, previousComments, version, a
         const previousRenderedAt = typeof previousEntry?.statusUpdatedAt === 'string'
           ? previousEntry.statusUpdatedAt
           : '';
-        acc[targetId] = previousRenderedAt ? { ...withMeta, statusUpdatedAt: previousRenderedAt } : withMeta;
+        const unchanged = previousRenderedAt ? { ...withMeta, statusUpdatedAt: previousRenderedAt } : withMeta;
+        const previousHistory = getStatusHistory(previousEntry);
+        acc[targetId] = previousHistory.length > 0 && getStatusHistory(unchanged).length === 0
+          ? { ...unchanged, statusHistory: previousHistory }
+          : unchanged;
       } else {
-        acc[targetId] = { ...withReviewedVersion(withMeta, version, stampedAt), statusUpdatedAt: stampedAt };
+        acc[targetId] = withStatusHistory(
+          { ...withReviewedVersion(withMeta, version, stampedAt), statusUpdatedAt: stampedAt },
+          previousEntry,
+          stampedAt
+        );
       }
 
       return acc;

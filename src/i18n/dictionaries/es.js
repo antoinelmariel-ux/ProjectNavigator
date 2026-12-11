@@ -2561,6 +2561,8 @@ export default {
     projectSynthesisAriaLabel: 'Retos del proyecto',
     title: 'Retos del proyecto',
     statusLabelTemplate: 'Estado: {{status}}',
+    statusHistoryTitle: 'Historial de estados',
+    statusHistoryButton: 'Historial ({{count}})',
     notEditableNotice: 'Este proyecto no está en modo borrador. Las modificaciones están deshabilitadas en esta vista.',
     expertViewNoticeTemplate: 'Usted interviene como experto de {{perimeters}}. Las respuestas del responsable del proyecto son de solo lectura; su opinión y los intercambios siguen abiertos.',
     expertViewNoticeGeneric: 'Usted consulta este proyecto como experto. Las respuestas del responsable del proyecto son de solo lectura.',

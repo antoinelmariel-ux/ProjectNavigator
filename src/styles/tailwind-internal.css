@@ -571,6 +571,10 @@
   border-left-width: 1px;
 }
 
+.border-l-2 {
+  border-left-width: 2px;
+}
+
 .border-orange-200 {
   --tw-border-opacity: 1;
   border-color: rgba(254,215,170, var(--tw-border-opacity));
@@ -2340,6 +2344,10 @@
 
 .whitespace-pre-line {
   white-space: pre-line;
+}
+
+.whitespace-pre-wrap {
+  white-space: pre-wrap;
 }
 
 .z-\[2147483600\] {
