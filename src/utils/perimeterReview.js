@@ -46,8 +46,11 @@ const readOpinionFingerprint = (entry) => JSON.stringify({
 // `sessionId`/`sessionOutcomes` : séance de comité où l'avis a été rendu (committeeSessions.js).
 const REVIEW_META_KEYS = ['reviewedAt', 'reviewedVersion', 'needsReviewSince', 'confirmation', 'sessionId', 'sessionOutcomes'];
 
-// Historique des statuts choisis par l'expert (le plus ancien d'abord). Il n'est alimenté que
-// quand le statut change : retoucher le commentaire ou répondre dans le fil n'y ajoute rien.
+// Historique des avis de l'expert (le plus ancien d'abord) : une ligne par statut posé, avec le
+// commentaire qui l'accompagnait. Il n'est alimenté que quand le statut ou ce commentaire change :
+// répondre dans le fil ou ré-enregistrer sans changement n'y ajoute rien.
+const MAX_STATUS_HISTORY = 50;
+
 export const getStatusHistory = (entry) => {
   if (!Array.isArray(entry?.statusHistory)) {
     return [];
@@ -55,7 +58,12 @@ export const getStatusHistory = (entry) => {
   return entry.statusHistory
     .filter((item) => item && typeof item.status === 'string' && item.status.length > 0
       && typeof item.at === 'string' && item.at.length > 0)
-    .map((item) => ({ status: item.status, at: item.at }));
+    .map((item) => ({
+      status: item.status,
+      at: item.at,
+      ...(typeof item.comment === 'string' && item.comment.trim() ? { comment: item.comment } : {})
+    }))
+    .slice(-MAX_STATUS_HISTORY);
 };
 
 const withStatusHistory = (entry, previousEntry, stampedAt) => {
@@ -68,12 +76,15 @@ const withStatusHistory = (entry, previousEntry, stampedAt) => {
   if (history.length === 0 && previousStatus) {
     const previousAt = typeof previousEntry?.statusUpdatedAt === 'string' ? previousEntry.statusUpdatedAt : '';
     if (previousAt) {
-      history = [{ status: previousStatus, at: previousAt }];
+      const previousComment = typeof previousEntry?.comment === 'string' ? previousEntry.comment : '';
+      history = [{ status: previousStatus, at: previousAt, ...(previousComment.trim() ? { comment: previousComment } : {}) }];
     }
   }
   const last = history[history.length - 1];
-  if (nextStatus && (!last || last.status !== nextStatus)) {
-    history = [...history, { status: nextStatus, at: stampedAt }];
+  const nextComment = typeof entry?.comment === 'string' ? entry.comment.trim() : '';
+  const lastComment = typeof last?.comment === 'string' ? last.comment.trim() : '';
+  if (nextStatus && (!last || last.status !== nextStatus || lastComment !== nextComment)) {
+    history = [...history, { status: nextStatus, at: stampedAt, ...(nextComment ? { comment: nextComment } : {}) }];
   }
   return history.length > 0 ? { ...entry, statusHistory: history } : entry;
 };

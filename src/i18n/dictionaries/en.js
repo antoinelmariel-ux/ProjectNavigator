@@ -2562,6 +2562,7 @@ export default {
     title: 'Project stakes',
     statusLabelTemplate: 'Status: {{status}}',
     statusHistoryTitle: 'Status history',
+    statusHistoryButton: 'History ({{count}})',
     notEditableNotice: 'This project is not in draft mode. Changes are disabled in this view.',
     expertViewNoticeTemplate: 'You are acting as an expert for {{perimeters}}. The project owner’s answers are read-only; your opinion and the exchanges remain open.',
     expertViewNoticeGeneric: 'You are viewing this project as an expert. The project owner’s answers are read-only.',
