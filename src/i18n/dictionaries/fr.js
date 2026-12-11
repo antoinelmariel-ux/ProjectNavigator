@@ -2570,6 +2570,7 @@ export default {
     projectSynthesisAriaLabel: 'Enjeux du projet',
     title: 'Enjeux du projet',
     statusLabelTemplate: 'Statut : {{status}}',
+    statusHistoryTitle: 'Historique des statuts',
     notEditableNotice: 'Ce projet n’est pas en mode brouillon. Les modifications sont désactivées dans cette vue.',
     expertViewNoticeTemplate: 'Vous intervenez comme expert de {{perimeters}}. Les réponses du porteur sont en lecture seule ; votre avis et les échanges restent ouverts.',
     expertViewNoticeGeneric: 'Vous consultez ce projet en tant qu’expert. Les réponses du porteur sont en lecture seule.',

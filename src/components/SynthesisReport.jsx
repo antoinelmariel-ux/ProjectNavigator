@@ -74,7 +74,7 @@ import { stripRichTextToPlainText } from '../utils/richText.js';
 import { useTranslation } from '../i18n/LanguageContext.jsx';
 import { ProjectReadinessPanel } from './ProjectReadinessPanel.jsx';
 import { SUBMISSION_KIND_FINAL, SUBMISSION_KIND_PRELIMINARY } from '../utils/submissionKind.js';
-import { getReviewedVersion, isPerimeterReviewPending } from '../utils/perimeterReview.js';
+import { getReviewedVersion, getStatusHistory, isPerimeterReviewPending } from '../utils/perimeterReview.js';
 import { CONFIRMATION_CONFIRMED, CONFIRMATION_REEXAMINING } from '../utils/finalValidationRound.js';
 import { normalizeSubmissionHistory } from '../utils/submissionHistory.js';
 import { getLocaleTag, LANGUAGE_LABELS } from '../i18n/languages.js';
@@ -310,6 +310,30 @@ const isAnswerProvided = (value) => {
   return value !== null && value !== undefined;
 };
 
+const formatStatusDay = (value, language) => {
+  try {
+    return new Date(value).toLocaleDateString(getLocaleTag(language), {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    });
+  } catch (error) {
+    return '';
+  }
+};
+
+const buildStatusHistoryTitle = (entry, t, language) => {
+  const history = getStatusHistory(entry);
+  if (history.length === 0) {
+    return undefined;
+  }
+  const lines = history.map((item) => {
+    const label = getCommentStatusMeta(item.status, t)?.label || item.status;
+    return `${formatStatusDay(item.at, language)} : ${label}`;
+  });
+  return [t('synthesisReport.statusHistoryTitle'), ...lines].join('\n');
+};
+
 const getCommentStatusMeta = (status, t) => {
   const option = COMMENT_STATUS_OPTIONS.find((entry) => entry.value === status);
   return option ? { ...option, label: t(`synthesisReport.${option.labelKey}`) } : null;
@@ -367,6 +391,7 @@ const normalizeCommentEntry = (entry) => {
     comment,
     status,
     statusUpdatedAt: typeof entry?.statusUpdatedAt === 'string' ? entry.statusUpdatedAt : '',
+    ...(getStatusHistory(entry).length > 0 ? { statusHistory: getStatusHistory(entry) } : {}),
     attachments: normalizeCommentAttachments(entry?.attachments),
     replies,
     ...(claim ? { claim } : {}),
@@ -3389,7 +3414,11 @@ export const SynthesisReport = ({
                             {t('synthesisReport.stagedConsultation.deferredBadge')}
                           </span>
                         ) : headerStatusMeta && (
-                          <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${headerStatusMeta.badgeClass}`}>
+                          <span
+                            className={`px-3 py-1 rounded-full text-xs font-semibold border ${headerStatusMeta.badgeClass}`}
+                            title={buildStatusHistoryTitle(storedEntry, t, language)}
+                            data-testid={`team-status-badge-${team.id}`}
+                          >
                             {headerStatusMeta.label}
                           </span>
                         )}
@@ -4700,6 +4729,7 @@ export const SynthesisReport = ({
                             ) : committeeStatusMeta && (
                               <span
                                 className={`px-3 py-1 rounded-full text-xs font-semibold border ${committeeStatusMeta.badgeClass}`}
+                                title={buildStatusHistoryTitle(committeeCommentEntry, t, language)}
                               >
                                 {committeeStatusMeta.label}
                               </span>

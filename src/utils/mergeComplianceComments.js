@@ -35,6 +35,12 @@ const mergeEntry = (localEntry, serverEntry) => {
     }
   });
 
+  const localHistory = Array.isArray(localEntry.statusHistory) ? localEntry.statusHistory : [];
+  const serverHistory = Array.isArray(serverEntry.statusHistory) ? serverEntry.statusHistory : [];
+  if (localHistory.length > serverHistory.length && isSameOpinion) {
+    merged.statusHistory = localHistory;
+  }
+
   const needsReviewSince = Math.max(
     toPositiveInteger(serverEntry.needsReviewSince),
     toPositiveInteger(localEntry.needsReviewSince)
