@@ -1,0 +1,81 @@
+name: Sécurité (dépendances & SAST)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-guard:
+    name: Garde-fou anti-slopsquatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Politique, lockfiles et registre npm
+        run: node scripts/security/dependency-guard.js --online
+      - name: Installation sans scripts d'installation
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm --prefix spfx ci --ignore-scripts --no-audit --no-fund
+      - name: Signatures et provenance du registre
+        run: |
+          npm audit signatures
+          npm --prefix spfx audit signatures
+      - name: Vulnérabilités connues du code livré (runtime)
+        run: |
+          npm audit --omit=dev --audit-level=high
+          npm --prefix spfx audit --omit=dev --audit-level=high
+      - name: Vulnérabilités de l'outillage (rapport, non bloquant)
+        continue-on-error: true
+        run: |
+          npm audit --audit-level=high
+          npm --prefix spfx audit --audit-level=high
+
+  dependency-review:
+    name: Revue des dépendances ajoutées
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          fail-on-scopes: runtime, development
+          comment-summary-in-pr: never
+
+  codeql:
+    name: SAST (CodeQL)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+          config: |
+            paths-ignore:
+              - harness/dist
+              - spfx/lib
+              - spfx/dist
+              - src/vendor
+              - src/data/mockSharePoint*.js
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:javascript-typescript

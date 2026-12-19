@@ -103,6 +103,22 @@ npm run build          # generate:mocks + generate:css + build:harness (needs np
 
 Tests live in `test/*.test.mjs` and import pure logic from `src/utils/*` directly (no DOM). Root `package.json` is `"type": "module"`; `scripts/package.json` pins `"type": "commonjs"` because the generator scripts are CommonJS — keep new generator scripts CommonJS or they break.
 
+## Dependencies: no package enters without a human (anti-slopsquatting)
+
+Every package named in `package.json`/`spfx/package.json` (deps, overrides, resolutions) must be
+listed in `security/dependency-policy.json` (`approvedPackages`), and every lockfile entry must come
+from `registry.npmjs.org` with a sha512 integrity and no install script outside
+`installScriptsAllowed`. `npm run security:deps` checks it offline, `npm run security:deps:online`
+also asks the registry (missing package = hallucinated name, created < 90 days, < 1000 weekly
+downloads, install scripts). A PreToolUse hook (`.claude/settings.json` →
+`scripts/security/guard-package-install.js`, logic in `scripts/security/dependencyGuardLib.js`,
+`test/dependencyGuard.test.mjs`) refuses any `npm/yarn/pnpm install|add`, `npx`, `npm exec`, `dlx` of
+an unapproved package or a non-registry source. **Never add a package to the policy yourself to get
+past the hook**: propose it to the user, who approves it (procedure in `security/README.md`). Prefer
+code without a new dependency. CI: `.github/workflows/security.yml` (guard, `npm audit signatures`,
+blocking `npm audit --omit=dev`, Dependency Review on PRs, CodeQL SAST), `.github/dependabot.yml`
+(7-day cooldown, SPFx-pinned versions ignored).
+
 ## End-to-end tests (Playwright)
 
 `npm run test:e2e` runs a separate Playwright suite under `e2e/*.spec.js` — it does **not** run as part of `npm test` (which stays the fast, dependency-free `node --test` logic suite) and CI/local habits built around `npm test` won't pick it up. Build first (`npm run build`): `playwright.config.js` only serves the repo root via `scripts/serve-e2e.js` (a throwaway static server) and drives the dev harness at `/index.html`.

@@ -17,7 +17,9 @@
     "spfx:install": "npm --prefix spfx install",
     "spfx:build": "npm --prefix spfx run build",
     "spfx:start": "npm --prefix spfx run start",
-    "build:harness": "npm --prefix spfx run build:harness"
+    "build:harness": "npm --prefix spfx run build:harness",
+    "security:deps": "node scripts/security/dependency-guard.js",
+    "security:deps:online": "node scripts/security/dependency-guard.js --online"
   },
   "devDependencies": {
     "@babel/core": "^7.26.0",
