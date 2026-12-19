@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('path');
+
 // Logique pure du garde-fou de dépendances (anti-slopsquatting / typosquatting).
 // Partagée par la CLI (dependency-guard.js), le hook Claude Code
 // (guard-package-install.js) et les tests (test/dependencyGuard.test.mjs).
@@ -433,13 +435,25 @@ function stripHeredocBodies(command) {
   return kept.join('\n');
 }
 
+// Découpe en commandes simples ; « ( » et « ) » sont gardés comme marqueurs
+// pour qu'un `cd` fait dans un sous-shell ne vaille pas après lui.
 function splitCommands(command) {
-  const commands = [[]];
+  const items = [];
+  let words = [];
+  const push = () => {
+    if (words.length) items.push(words);
+    words = [];
+  };
   for (const token of tokenizeShell(stripHeredocBodies(command))) {
-    if (typeof token === 'string') commands[commands.length - 1].push(token);
-    else if (commands[commands.length - 1].length) commands.push([]);
+    if (typeof token === 'string') {
+      words.push(token);
+      continue;
+    }
+    push();
+    if (token.separator === '(' || token.separator === ')') items.push(token.separator);
   }
-  return commands.filter((words) => words.length);
+  push();
+  return items;
 }
 
 const VALUE_FLAGS = new Set([
@@ -509,57 +523,101 @@ function flagValues(words, names) {
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'time', 'nohup']);
 
+// Dossier atteint par `cd <cible>` depuis `dir` ; null quand on ne peut pas le
+// savoir (dossier de départ inconnu, `cd -`, `~`, variable…).
+function resolveCdTarget(dir, target) {
+  if (!target) return null;
+  if (/[$`~]/.test(target) || target === '-') return null;
+  if (path.isAbsolute(target)) return path.normalize(target);
+  return dir ? path.resolve(dir, target) : null;
+}
+
 // Retourne les demandes d'installation / d'exécution de paquets distants
-// contenues dans une commande : [{ tool, mode: 'install'|'exec', specs: [] }].
+// contenues dans une commande : [{ tool, mode: 'install'|'exec', specs: [], dir? }].
+// `dir` est le dossier où la commande s'exécute (dossier courant `cwd`, suivi des
+// `cd`, ou `--prefix`), absent quand il est inconnu.
 // `npm install` / `npm ci` sans argument (installation depuis le lockfile)
 // n'apparaît pas : rien de nouveau n'entre.
-function extractInstallRequests(command) {
+function extractInstallRequests(command, { cwd = null } = {}) {
   const requests = [];
-  for (let words of splitCommands(command)) {
+  let dir = cwd ? path.resolve(cwd) : null;
+  const subshells = [];
+  for (const item of splitCommands(command)) {
+    if (item === '(') {
+      subshells.push(dir);
+      continue;
+    }
+    if (item === ')') {
+      dir = subshells.length ? subshells.pop() : dir;
+      continue;
+    }
+    let words = item;
     while (words.length && (ENV_ASSIGNMENT.test(words[0]) || WRAPPERS.has(words[0])))
       words = words.slice(1);
     if (!words.length) continue;
     const tool = words[0].split('/').pop();
     const rest = words.slice(1);
+    if (tool === 'cd' || tool === 'pushd') {
+      dir = resolveCdTarget(dir, positionalArgs(rest)[0]);
+      continue;
+    }
     const args = positionalArgs(rest);
+    const prefix = flagValues(rest, ['--prefix', '-C', '--cwd', '--dir'])[0];
+    const requestDir = prefix ? resolveCdTarget(dir, prefix) : dir;
+    const withDir = (request) => (requestDir ? { ...request, dir: requestDir } : request);
     if (tool === 'npm' || tool === 'pnpm' || tool === 'yarn' || tool === 'bun') {
       const [sub, ...specs] = args;
       if (!sub) continue;
       if (NPM_INSTALL.has(sub) && specs.length) {
-        requests.push({ tool, mode: 'install', specs });
+        requests.push(withDir({ tool, mode: 'install', specs }));
       } else if (
         (tool === 'npm' && (sub === 'exec' || sub === 'x')) ||
         ((tool === 'pnpm' || tool === 'yarn') && sub === 'dlx')
       ) {
         const explicit = flagValues(rest, ['--package', '-p']);
-        requests.push({
-          tool,
-          mode: 'exec',
-          specs: explicit.length ? explicit : specs.slice(0, 1)
-        });
+        requests.push(
+          withDir({ tool, mode: 'exec', specs: explicit.length ? explicit : specs.slice(0, 1) })
+        );
       }
     } else if (tool === 'npx' || tool === 'bunx') {
       const explicit = flagValues(rest, ['--package', '-p']);
-      requests.push({ tool, mode: 'exec', specs: explicit.length ? explicit : args.slice(0, 1) });
+      requests.push(
+        withDir({ tool, mode: 'exec', specs: explicit.length ? explicit : args.slice(0, 1) })
+      );
     }
   }
   return requests.filter((request) => request.specs.length);
 }
 
 // Verdict du hook : la liste des refus, vide si la commande peut passer.
-// `isLocalBinary(name)` dit si `npx <name>` lance un binaire déjà installé
+// `resolvePolicy(dir)` donne la politique du dépôt où s'exécute une demande
+// ({ policy, label }) ou null : la politique par défaut s'applique alors.
+// `isLocalBinary(name, dir)` dit si `npx <name>` lance un binaire déjà installé
 // (node_modules/.bin), ce qui ne télécharge rien.
-function evaluateInstallCommand(command, rawPolicy, { isLocalBinary = () => false } = {}) {
-  const policy = normalizePolicy(rawPolicy);
+function evaluateInstallCommand(
+  command,
+  rawPolicy,
+  {
+    isLocalBinary = () => false,
+    cwd = null,
+    resolvePolicy = () => null,
+    policyLabel = 'la liste des paquets approuvés'
+  } = {}
+) {
+  const fallback = { policy: normalizePolicy(rawPolicy), label: policyLabel };
   const refusals = [];
-  for (const request of extractInstallRequests(command)) {
+  for (const request of extractInstallRequests(command, { cwd })) {
+    const resolved = request.dir ? resolvePolicy(request.dir) : null;
+    const { policy, label } = resolved
+      ? { policy: normalizePolicy(resolved.policy), label: resolved.label }
+      : fallback;
     for (const rawSpec of request.specs) {
       const spec = parsePackageSpec(rawSpec);
       if (
         request.mode === 'exec' &&
         spec.kind === 'registry' &&
         !spec.range &&
-        isLocalBinary(spec.name)
+        isLocalBinary(spec.name, request.dir || null)
       )
         continue;
       if (spec.kind === 'non-registry') {
@@ -574,7 +632,8 @@ function evaluateInstallCommand(command, rawPolicy, { isLocalBinary = () => fals
         refusals.push({
           spec: rawSpec,
           name: spec.name,
-          reason: `absent de security/dependency-policy.json${lookalikes.length ? ` — ressemble à ${lookalikes.join(', ')}` : ''}`
+          policy: label,
+          reason: `absent de ${label}${lookalikes.length ? ` — ressemble à ${lookalikes.join(', ')}` : ''}`
         });
       }
     }

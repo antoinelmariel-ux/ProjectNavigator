@@ -113,7 +113,9 @@ also asks the registry (missing package = hallucinated name, created < 90 days, 
 downloads, install scripts). A PreToolUse hook (`.claude/settings.json` →
 `scripts/security/guard-package-install.js`, logic in `scripts/security/dependencyGuardLib.js`,
 `test/dependencyGuard.test.mjs`) refuses any `npm/yarn/pnpm install|add`, `npx`, `npm exec`, `dlx` of
-an unapproved package or a non-registry source. **Never add a package to the policy yourself to get
+an unapproved package or a non-registry source, using the policy of the git repository the command
+runs in (cwd, `cd`, `--prefix`; `security/` or `.github/security/dependency-policy.json`), this one
+when it has none. **Never add a package to the policy yourself to get
 past the hook**: propose it to the user, who approves it (procedure in `security/README.md`). Prefer
 code without a new dependency. CI: `.github/workflows/security.yml` (guard, `npm audit signatures`,
 blocking `npm audit --omit=dev`, Dependency Review on PRs, CodeQL SAST), `.github/dependabot.yml`

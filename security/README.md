@@ -16,7 +16,7 @@ chaque entrée est vérifiée sur le registre avant d'être acceptée.
 | Couche | Où | Ce qu'elle bloque |
 | --- | --- | --- |
 | Liste des paquets approuvés | `security/dependency-policy.json` | Tout paquet déclaré dans un `package.json` (dépendances, overrides, résolutions) qui n'y figure pas, avec indication des noms connus auxquels il ressemble. |
-| Hook Claude Code | `.claude/settings.json` → `scripts/security/guard-package-install.js` | Avant exécution, toute commande `npm/yarn/pnpm/bun install|add`, `npx`, `npm exec`, `dlx` visant un paquet non approuvé ou une source hors registre (git, URL, fichier, `user/repo`). `npm ci` / `npm install` sans argument et les binaires déjà installés (`npx playwright`) passent. |
+| Hook Claude Code | `.claude/settings.json` → `scripts/security/guard-package-install.js` | Avant exécution, toute commande `npm/yarn/pnpm/bun install|add`, `npx`, `npm exec`, `dlx` visant un paquet non approuvé ou une source hors registre (git, URL, fichier, `user/repo`). `npm ci` / `npm install` sans argument et les binaires déjà installés (`npx playwright`) passent. La liste appliquée est celle du dépôt git où la commande s'exécute (dossier courant, `cd`, `--prefix`) s'il en a une (`security/` ou `.github/security/dependency-policy.json`), sinon celle-ci. |
 | Garde-fou des lockfiles | `npm run security:deps` | Entrée de lockfile (transitifs compris) hors `registry.npmjs.org`, sans empreinte sha512, en lien local, ou avec script d'installation non autorisé (`installScriptsAllowed`). |
 | Vérification registre | `npm run security:deps:online` | Paquet direct introuvable (nom halluciné), créé depuis moins de `minPackageAgeDays` jours, téléchargé moins de `minWeeklyDownloads` fois par semaine, version verrouillée absente, scripts `preinstall/install/postinstall` non autorisés. Avertit pour une version dépréciée ou un dépôt source absent. |
 | CI `security.yml` | GitHub Actions (PR, `main`, chaque lundi) | Les deux vérifications ci-dessus ; `npm ci --ignore-scripts` ; `npm audit signatures` (signatures et provenance du registre) ; `npm audit` bloquant sur le code livré (`--omit=dev`, sévérité haute), rapport non bloquant sur l'outillage. |
@@ -49,6 +49,7 @@ chaque entrée est vérifiée sur le registre avant d'être acceptée.
 
 - La liste des noms populaires utilisée pour détecter les ressemblances est indicative, pas
   exhaustive.
+- Dans une session qui travaille sur plusieurs dépôts, le hook applique la liste du dépôt visé : un dépôt qui fournit sa propre liste décide de ce qu'il accepte.
 - Le hook ne voit que les commandes passées par l'outil Bash de Claude Code ; un `npm install`
   tapé à la main n'est rattrapé que par la CI (le `package.json` modifié y échoue).
 - Les seuils (ancienneté, téléchargements) arrêtent les noms fraîchement enregistrés, pas la

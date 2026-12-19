@@ -183,6 +183,35 @@ test('les redirections ne sont pas prises pour des paquets', () => {
   assert.deepEqual(extractInstallRequests('npm ci >/dev/null 2>&1; npm install </dev/null'), []);
 });
 
+test('le dossier de chaque demande suit cwd, cd, --prefix et les sous-shells', () => {
+  const dirs = (command, cwd) =>
+    extractInstallRequests(command, { cwd }).map((request) => request.dir || null);
+  assert.deepEqual(dirs('npm i a', '/repo'), ['/repo']);
+  assert.deepEqual(dirs('cd /autre/app && npm i a', '/repo'), ['/autre/app']);
+  assert.deepEqual(dirs('cd app && npm i a; cd .. && npm i b', '/repo'), ['/repo/app', '/repo']);
+  assert.deepEqual(dirs('npm --prefix spfx i a', '/repo'), ['/repo/spfx']);
+  assert.deepEqual(dirs('(cd /autre && npm i a) && npm i b', '/repo'), ['/autre', '/repo']);
+  assert.deepEqual(dirs('cd ~/x && npm i a', '/repo'), [null]);
+  assert.deepEqual(dirs('cd app && npm i a', null), [null]);
+});
+
+test('evaluateInstallCommand applique la politique du dépôt visé, sinon la sienne', () => {
+  const other = { approvedPackages: { vite: '' } };
+  const resolvePolicy = (dir) =>
+    dir.startsWith('/autre') ? { policy: other, label: 'autre/policy.json' } : null;
+  const run = (command) =>
+    evaluateInstallCommand(command, policy, { cwd: '/repo', resolvePolicy }).map((r) => r.spec);
+  assert.deepEqual(run('cd /autre/app && npm i vite@8.3.8'), []);
+  assert.deepEqual(run('npm i vite@8.3.8'), ['vite@8.3.8']);
+  assert.deepEqual(run('cd /autre/app && npm i react'), ['react']);
+  assert.deepEqual(run('cd ~/autre && npm i vite'), ['vite']);
+  const [refusal] = evaluateInstallCommand('cd /autre && npm i lodahs', policy, {
+    cwd: '/repo',
+    resolvePolicy
+  });
+  assert.match(refusal.reason, /autre\/policy\.json/);
+});
+
 test('le corps d’un heredoc n’est pas analysé comme une commande', () => {
   const body = [
     'git commit -F - <<' + "'EOF'",
