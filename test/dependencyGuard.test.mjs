@@ -173,6 +173,23 @@ test('extractInstallRequests repère installations et exécutions distantes', ()
   ]);
 });
 
+test('le corps d’un heredoc n’est pas analysé comme une commande', () => {
+  const body = [
+    'git commit -F - <<' + "'EOF'",
+    'Exemple : npm install reactt',
+    'EOF',
+    'npm i lodahs'
+  ].join('\n');
+  assert.deepEqual(extractInstallRequests(body), [
+    { tool: 'npm', mode: 'install', specs: ['lodahs'] }
+  ]);
+  assert.deepEqual(extractInstallRequests('npm install \\\n  --save-dev lodahs'), [
+    { tool: 'npm', mode: 'install', specs: ['lodahs'] }
+  ]);
+  const unterminated = ['cat > f.md <<EOF', 'npx evil-tool'].join('\n');
+  assert.deepEqual(extractInstallRequests(unterminated), []);
+});
+
 test('evaluateInstallCommand laisse passer l’approuvé et les binaires locaux', () => {
   const isLocalBinary = (name) => name === 'playwright';
   assert.deepEqual(

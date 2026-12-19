@@ -383,14 +383,16 @@ function tokenizeShell(command) {
     if (char === '"' || char === "'") {
       quote = char;
       hasToken = true;
+    } else if (char === '\\' && command[i + 1] === '\n') {
+      i += 1;
     } else if (char === '\\' && i + 1 < command.length) {
       current += command[(i += 1)];
       hasToken = true;
-    } else if (/\s/.test(char)) {
-      flush();
-    } else if (';&|()<>`'.includes(char)) {
+    } else if (char === '\n' || ';&|()<>`'.includes(char)) {
       flush();
       tokens.push({ separator: char });
+    } else if (/\s/.test(char)) {
+      flush();
     } else {
       current += char;
       hasToken = true;
@@ -400,9 +402,25 @@ function tokenizeShell(command) {
   return tokens;
 }
 
+// Le corps d'un heredoc est une donnée (message de commit, contenu de fichier),
+// pas une commande : il est retiré avant l'analyse, la ligne qui l'ouvre restant.
+function stripHeredocBodies(command) {
+  const lines = String(command || '').split('\n');
+  const kept = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    kept.push(lines[i]);
+    const delimiters = [...lines[i].matchAll(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g)];
+    for (const [, , delimiter] of delimiters) {
+      while (i + 1 < lines.length && lines[i + 1].trim() !== delimiter) i += 1;
+      if (i + 1 < lines.length) i += 1;
+    }
+  }
+  return kept.join('\n');
+}
+
 function splitCommands(command) {
   const commands = [[]];
-  for (const token of tokenizeShell(String(command || ''))) {
+  for (const token of tokenizeShell(stripHeredocBodies(command))) {
     if (typeof token === 'string') commands[commands.length - 1].push(token);
     else if (commands[commands.length - 1].length) commands.push([]);
   }
