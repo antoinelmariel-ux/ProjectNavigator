@@ -366,8 +366,12 @@ function tokenizeShell(command) {
   let current = '';
   let quote = null;
   let hasToken = false;
+  let skipNextWord = false;
   const flush = () => {
-    if (hasToken) tokens.push(current);
+    if (hasToken) {
+      if (skipNextWord) skipNextWord = false;
+      else tokens.push(current);
+    }
     current = '';
     hasToken = false;
   };
@@ -388,8 +392,19 @@ function tokenizeShell(command) {
     } else if (char === '\\' && i + 1 < command.length) {
       current += command[(i += 1)];
       hasToken = true;
-    } else if (char === '\n' || ';&|()<>`'.includes(char)) {
+    } else if (char === '<' || char === '>') {
+      // Redirection (« 2>&1 », « > f », « <<EOF ») : ni le descripteur, ni la
+      // cible ne sont des arguments de la commande.
+      if (/^\d+$/.test(current)) {
+        current = '';
+        hasToken = false;
+      }
       flush();
+      while ('<>&'.includes(command[i + 1] || ' ')) i += 1;
+      skipNextWord = true;
+    } else if (char === '\n' || ';&|()`'.includes(char)) {
+      flush();
+      skipNextWord = false;
       tokens.push({ separator: char });
     } else if (/\s/.test(char)) {
       flush();

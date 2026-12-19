@@ -173,6 +173,16 @@ test('extractInstallRequests repère installations et exécutions distantes', ()
   ]);
 });
 
+test('les redirections ne sont pas prises pour des paquets', () => {
+  assert.deepEqual(extractInstallRequests('npm i lodahs 2>&1 | tail -1'), [
+    { tool: 'npm', mode: 'install', specs: ['lodahs'] }
+  ]);
+  assert.deepEqual(extractInstallRequests('npm install react > /tmp/log.txt 2> err.txt'), [
+    { tool: 'npm', mode: 'install', specs: ['react'] }
+  ]);
+  assert.deepEqual(extractInstallRequests('npm ci >/dev/null 2>&1; npm install </dev/null'), []);
+});
+
 test('le corps d’un heredoc n’est pas analysé comme une commande', () => {
   const body = [
     'git commit -F - <<' + "'EOF'",
