@@ -1,0 +1,39 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      outillage-racine:
+        patterns: ['*']
+
+  - package-ecosystem: npm
+    directory: /spfx
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    ignore:
+      # Versions imposées par SPFx 1.23.2 : elles bougent avec une montée de version SPFx, pas seules.
+      - dependency-name: '@microsoft/*'
+      - dependency-name: '@rushstack/heft'
+      - dependency-name: 'react'
+      - dependency-name: 'react-dom'
+      - dependency-name: '@types/react'
+      - dependency-name: '@types/react-dom'
+      - dependency-name: 'typescript'
+    groups:
+      outillage-spfx:
+        patterns: ['*']
